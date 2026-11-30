@@ -22,8 +22,10 @@ import {SymNastyVenue} from "./mocks/SymNastyVenue.sol";
 ///       Uniswap leg: Σ venue leg inputs + Uniswap input == amountIn;
 ///   K4  no venue managed to pull anything out of the router;
 ///   K5  the router's balance of each token changed by exactly what venues
-///       pushed into it — so it kept none of the user's input or output, and
-///       lost none of the tokens it already held (arbitrary pre-existing dust);
+///       sent it, including input a venue sent back, and it lost none of the
+///       tokens it already held (arbitrary pre-existing dust). Input a venue
+///       sends back is the user's and stays in the router until recovered with
+///       `rescueTokens`;
 ///   K6  the router has no allowance left to any venue or to Uniswap.
 ///
 /// A call that reverts moves nothing (EVM atomicity), so it needs no check.
@@ -33,7 +35,10 @@ import {SymNastyVenue} from "./mocks/SymNastyVenue.sol";
 ///
 /// @dev Bounded to ONE whitelisted venue: with two, the blind-probe check
 /// alone would need far more than its single-venue hour. Out of scope: the ETH
-/// sentinel paths (WETH wrap/unwrap) and `swapSplitWithFeeV1`.
+/// sentinel paths (WETH wrap/unwrap) and `swapSplitWithFeeV1`. Re-entrancy is
+/// not modeled (`SymNastyVenue` never calls back into the router): the swap
+/// entry points are `nonReentrant`, and the unguarded quote functions only
+/// read prices and move no tokens.
 contract SplitCustodyHalmos is Test, SymTest {
     PropAMMRouter internal router;
     SymUniswap internal uni;
