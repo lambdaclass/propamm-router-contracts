@@ -2,7 +2,8 @@
 
 Properties of the split / multi-leg path (`swapSplitV1`) proven over the real
 router bytecode with [Halmos](https://github.com/a16z/halmos), for **every**
-input and every behaviour of the venues, within stated bounds.
+input and every behaviour of the venues, within the assumptions and bounds
+stated below.
 
 ## Running
 
@@ -26,26 +27,39 @@ regular suite.
 
 ## No-regret: a split never does worse than all-Uniswap
 
-**Property.** For every behaviour of the whitelisted venues, `swapSplitV1`
-either reverts (the user keeps their funds) or delivers
+**Property.** Under the assumptions below, `swapSplitV1` either reverts (the
+user keeps their funds) or delivers
 
     amountOut >= U(amountIn)
 
-where `U(x)` is what the Uniswap fallback pays for `x`. Splitting can only
-help.
+up to rounding (see (b)), where `U(x)` is what the Uniswap fallback pays for
+`x`. Splitting can only help.
 
-**Assumed** — only about Uniswap, never about the venues:
+**Assumed** — about Uniswap; the venues can otherwise do anything:
 
 | | Assumption | Where it lives |
 |---|---|---|
 | (a) | The quoter reports what the swap pays; nothing moves the pool mid-transaction | `mocks/SymUniswap.sol` — one table serves both |
 | (b) | Average rate never improves with size: `x <= y => U(x)/x >= U(y)/y` (true of any concave curve through 0) | `no_regret_lemma.py`, `avg_rate_non_increasing` |
 | (c) | Every Uniswap output the run sees fits in `uint128` | `SplitNoRegret.t.sol`, `vm.assume` |
+| (d) | Every Uniswap reference quote the router takes succeeds | `mocks/SymUniswap.sol` — its quote never reverts |
 
-(a) is the one an adversarial venue can break: its leg runs before the
+(a) is one an adversarial venue can break: its leg runs before the
 coalesced Uniswap leg, so it could trade against the same pool first.
 `amountOutMin` still protects the user, but the bound then holds only against
 the pool as it stood when the Uniswap leg ran.
+
+(b) holds only up to rounding on real Uniswap V3, which rounds the fee up and
+the output down. A 1 wei quote usually returns 0, so (b) fails at tiny sizes,
+and at normal sizes the bound can be off by a few wei. The router never quotes
+less than 1% of the order, so this only matters for orders of dust.
+
+(d) is the other one an adversarial venue can break. If the reference quote in
+`_waterfall` fails, `_tryQuote` returns 0 and every venue passes the gate. A
+venue can cause that by burning gas in its own `quote`, so that the Uniswap
+quote after it runs out of gas. `amountOutMin` still protects the user, but the
+bound does not hold. Halmos does not model gas and `SymUniswap`'s quote never
+fails, so this path is not checked.
 
 **How it is proven.** In two halves, because the arithmetic joining them is a
 chain of products that bit-vector solvers cannot close (Yices times out at
@@ -101,7 +115,7 @@ that does not revert then ends with:
 | K2 | the recipient received exactly the returned `amountOut`, and `amountOut >= amountOutMin`; with a frontend fee, the fee recipient got exactly `gross * bps / 10_000` and the recipient the rest |
 | K3 | Σ executed venue-leg inputs + the Uniswap input `== amountIn` |
 | K4 | no venue pulled anything out of the router |
-| K5 | the router's balance of each token changed by exactly what venues pushed into it, and its ETH balance did not change: it kept none of the user's funds and lost none of its dust |
+| K5 | the router's balance of each token changed by exactly what venues sent it, including input a venue sent back, and its ETH balance did not change. It lost none of its dust. Input a venue sends back stays in the router until recovered with `rescueTokens` |
 | K6 | the router has no allowance left to any venue or to Uniswap |
 
 A call that reverts moves nothing (EVM atomicity), so it needs no check.
@@ -115,6 +129,11 @@ because Halmos errors on any ETH balance above 2^128: WETH's reserve is 2^127,
 router ETH dust < 2^64, and an ETH-paying user < 2^96 (so ETH-in orders are
 < 2^96 wei, about 7.9e10 ETH). WETH is `mocks/SymWETH.sol`, etched at the
 address the router hard-codes.
+
+Re-entrancy is not modeled: `SymNastyVenue` never calls back into the router.
+The swap entry points are `nonReentrant`, and the unguarded quote functions
+(`quoteV1`, `quoteVenueV1`, `quoteSelectedVenuesV1`) only read prices and move
+no tokens.
 
 The ETH and fee checks use the `IPropAMMFillable` venue only: the code they add
 (wrap, unwrap, fee skim) runs after pricing, so it does not depend on which

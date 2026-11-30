@@ -27,9 +27,10 @@ import {ETH_SENTINEL, WETH} from "../../src/libraries/Constants.sol";
 ///       Uniswap leg: Σ venue leg inputs + Uniswap input == amountIn;
 ///   K4  no venue managed to pull anything out of the router;
 ///   K5  the router's balance of each token changed by exactly what venues
-///       pushed into it, and its ETH balance did not change at all — so it
-///       kept none of the user's input or output, and lost none of what it
-///       already held (arbitrary pre-existing dust, ETH included);
+///       sent it, including input a venue sent back, and its ETH balance
+///       did not change; it lost none of what it already held (arbitrary
+///       pre-existing dust, ETH included). Input a venue sends back is the
+///       user's and stays in the router until recovered with `rescueTokens`;
 ///   K6  the router has no allowance left to any venue or to Uniswap.
 ///
 /// A call that reverts moves nothing (EVM atomicity), so it needs no check.
@@ -46,6 +47,9 @@ import {ETH_SENTINEL, WETH} from "../../src/libraries/Constants.sol";
 /// variants use the `IPropAMMFillable` venue only, which is ~10x cheaper; the
 /// code they add (wrap, unwrap, fee skim) runs after pricing, so it does not
 /// depend on which pricing path chose the legs.
+/// Re-entrancy is not modeled (`SymNastyVenue` never calls back into the
+/// router): the swap entry points are `nonReentrant`, and the unguarded quote
+/// functions only read prices and move no tokens.
 contract SplitCustodyHalmos is Test, SymTest {
     PropAMMRouter internal router;
     SymUniswap internal uni;
