@@ -124,6 +124,10 @@ contract SplitCustodyHalmos is Test, SymTest {
         _checkCustody(_venue(true), Mode(false, true, true), amountIn, amountOutMin);
     }
 
+    function check_custody_feeEthIn(uint256 amountIn, uint256 amountOutMin) public {
+        _checkCustody(_venue(true), Mode(true, false, true), amountIn, amountOutMin);
+    }
+
     function _venue(bool fillable) internal returns (uint256 n) {
         SymNastyVenue v = new SymNastyVenue(address(router), fillable);
         venues.push(v);
@@ -150,6 +154,9 @@ contract SplitCustodyHalmos is Test, SymTest {
         uint256 routerIn0 = tin.balanceOf(address(router));
         uint256 routerOut0 = tout.balanceOf(address(router));
         uint256 routerEth0 = address(router).balance;
+        // Every token the venues and Uniswap deliver is minted, so the growth
+        // in tokenOut's supply is what was delivered plus donations.
+        uint256 outSupply0 = m.ethOut ? 0 : tout.totalSupply();
 
         // The user holds more than the order, so "paid exactly amountIn" is
         // not true merely because the balance hit zero.
@@ -183,8 +190,8 @@ contract SplitCustodyHalmos is Test, SymTest {
         uint256 toRecipient = _out(m, RECIPIENT) - recipient0;
         assertEq(toRecipient, amountOut, "K2: recipient received other than amountOut");
         assertGe(amountOut, amountOutMin, "K2: amountOut below amountOutMin");
+        uint256 fee = m.withFee ? _out(m, FEE_TO) - feeTo0 : 0;
         if (m.withFee) {
-            uint256 fee = _out(m, FEE_TO) - feeTo0;
             assertEq(fee, (toRecipient + fee) * bps / 10_000, "K2: fee is not bps of the gross");
         }
 
@@ -207,6 +214,14 @@ contract SplitCustodyHalmos is Test, SymTest {
             uniInput += uni.swapIns(j);
         }
         assertEq(legInputs + uniInput, a, "K3: legs did not spend exactly amountIn");
+
+        // K1 and K2 for a token output: the user got none of it, and everything
+        // the legs delivered reached the recipient or the fee recipient. (For
+        // ETH out, K1 already checks the user's ETH.)
+        if (!m.ethOut) {
+            assertEq(tout.balanceOf(USER), 0, "K1: user received tokenOut");
+            assertEq(toRecipient + fee + pushedOut, tout.totalSupply() - outSupply0, "K2: delivery leaked elsewhere");
+        }
 
         // K5
         assertEq(tin.balanceOf(address(router)), routerIn0 + pushedIn, "K5: router tokenIn balance off");
