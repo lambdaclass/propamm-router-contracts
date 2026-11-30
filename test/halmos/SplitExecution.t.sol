@@ -47,10 +47,9 @@ import {PlannerHarness} from "./mocks/PlannerHarness.sol";
 /// witness to U(rem) beyond assumption (b), so the samples are left out; with
 /// them, every "is this size an earlier sample?" lookup forked the run.
 ///
-/// Together with the planner checks (the plan has this shape) and the lemma,
-/// this covers no-regret for up to `MAX_LEGS` venues, except for the glue in
-/// `_planSplit` that turns venue quotes into candidates, which is only
-/// covered end to end with one venue.
+/// Together with the candidate checks (`SplitGather.t.sol`), the planner
+/// checks (the plan has this shape) and the lemma, this covers no-regret for
+/// up to `MAX_LEGS` venues.
 contract SplitExecutionHalmos is Test, SymTest {
     PlannerHarness internal router;
     SymUniswap internal uni;

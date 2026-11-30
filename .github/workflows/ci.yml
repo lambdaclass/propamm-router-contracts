@@ -81,12 +81,13 @@ jobs:
             exit 1
           fi
 
-  # The split planner (sort, waterfall) with up to six candidates, and the
-  # execution of a plan with up to three venues. Its own job so it runs in
-  # parallel with the router checks above instead of eating into their
-  # timeout: ~6 min locally, so roughly 20-25 min on a hosted runner.
+  # The multi-venue steps of no-regret: candidate gathering, the planner
+  # (sort, waterfall) with up to six candidates, and the execution of a plan
+  # with up to three venues. Its own job so it runs in parallel with the
+  # router checks above instead of eating into their timeout: ~9 min locally
+  # (~12.5 min on a hosted runner before the candidate checks were added).
   halmos-planner:
-    name: Contracts (Halmos planner and execution checks)
+    name: Contracts (Halmos multi-venue checks)
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -110,9 +111,12 @@ jobs:
         continue-on-error: true
         env:
           FOUNDRY_PROFILE: halmos
+          # The gate checks pick bitwuzla (`@custom:halmos`). Halmos fetches
+          # the pinned release and verifies its sha256 before running it.
+          HALMOS_ALLOW_DOWNLOAD: "1"
         run: |
           set -o pipefail
-          halmos --function 'check_(sort_|waterfall_|proRataMin_|execute_[123]\()' 2>&1 | tee halmos.log
+          halmos --function 'check_(sort_|waterfall_(shape_|gate_[123])|proRataMin_|execute_[123]\(|gather_(fillable|blind_1|mixed|anyVenueSet))' 2>&1 | tee halmos.log
           if grep -E 'warnings#(loop-bound|counterexample-unknown|revert-all|internal-error)|\[TIMEOUT\]' halmos.log; then
             echo "::error::Halmos run is not a complete proof (see above)"
             exit 1

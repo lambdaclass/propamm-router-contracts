@@ -14,8 +14,10 @@ FOUNDRY_PROFILE=halmos halmos --function 'check_(noRegretCertificate_one|custody
 FOUNDRY_PROFILE=halmos halmos --function check_custody_oneVenue   # ~1 h, local only
 FOUNDRY_PROFILE=halmos halmos --contract SplitPlannerHalmos   # the planner, ~5 min
 FOUNDRY_PROFILE=halmos halmos --function 'check_execute_[123]\('   # execution, ~2 min (4: ~12 min, 5: ~2 h)
+FOUNDRY_PROFILE=halmos halmos --contract SplitGatherHalmos       # candidates, ~7 min
 
 python3 test/halmos/no_regret_lemma.py     # the arithmetic half; needs z3-solver
+python3 test/halmos/mutants.py             # mutation tests, see below (~1-2 h)
 ```
 
 The `halmos` Foundry profile exists for one reason: Forge's default
@@ -25,6 +27,28 @@ the router does not compile without it.
 
 `check_*` functions are ignored by `forge test`, so these never slow down the
 regular suite.
+
+### Mutation tests
+
+A check that still passes on broken code proves nothing. `mutants.py` makes
+one deliberate bug at a time in a temporary copy of the repo and runs the
+check that should catch it. Each bug is an exact text replacement, and the
+original text must match exactly once, so a mutant cannot silently fail to
+apply. A counterexample means the mutant was **caught**. The mutation tables
+below are its output.
+
+```sh
+python3 test/halmos/mutants.py --list            # every mutant, its group and its check
+python3 test/halmos/mutants.py planner gather    # by group: noregret custody planner execution gather
+python3 test/halmos/mutants.py sort-reversed     # one mutant
+python3 test/halmos/mutants.py -j 2 --keep       # fewer parallel runs; keep trees and logs
+```
+
+It exits non-zero unless every mutant has its expected outcome. One mutant
+is *expected* to survive: it approves Uniswap for 1 extra wei but keeps the
+reset, so it is not a bug. It documents why the custody check does not flag
+it. Add a mutant whenever a check is added or a bug is fixed. The fee and ETH
+custody mutants belong with those checks (#118).
 
 ## No-regret: a split never does worse than all-Uniswap
 
@@ -64,15 +88,23 @@ chain of products that bit-vector solvers cannot close (Yices times out at
 
 The certificate is stated in the same terms on both sides; keep them in sync.
 
-**Bounds.** The Halmos half is **verified with one whitelisted venue**, on
-both of the router's pricing paths, with arbitrary amounts up to `uint128`
-and arbitrary venue quotes and deliveries:
+**Bounds.** The Halmos half is verified end to end with **one** whitelisted
+venue on both of the router's pricing paths, and with **two** venues on the
+`IPropAMMFillable` path. Amounts go up to `uint128`; venue quotes and
+deliveries are arbitrary:
 
 | Check | Pricing path | Result (local) |
 |---|---|---|
 | `check_noRegretCertificate_oneVenue` | blind two-point probe, incl. `_probeDownToFillable` (`mocks/SymVenue.sol`) | PASS, ~3,000 paths, ~4 min |
 | `check_noRegretCertificate_oneFillableVenue` | `IPropAMMFillable.quoteFillable` (`mocks/SymFillableVenue.sol`) | PASS, ~190 paths, ~17 s |
-| `check_noRegretCertificate_twoVenues` | blind probe, two venues | does **not** finish (2-hour limit, no result); not in CI |
+| `check_noRegretCertificate_twoFillableVenues` | `IPropAMMFillable`, two venues | PASS, ~20,000 paths, ~35 min on bitwuzla (local only) |
+| `check_noRegretCertificate_twoVenues` | blind probe, two venues | does **not** finish: no result in 2 h (Yices) or 3 h (bitwuzla); not in CI |
+
+The blind probe costs up to ten quotes per venue, each forking the run, and
+that is what keeps the two-venue blind check from finishing. The fillable
+path costs one quote per venue. Three fillable venues did not finish in 3 h
+either (paths grow ~10x per venue). For more venues on either path, see the
+step-by-step checks below.
 
 The lemma holds for any number of legs up to `MAX_LEGS`.
 
@@ -175,18 +207,18 @@ is floor division.
 | Check | Candidates | Result (local) |
 |---|---|---|
 | `check_waterfall_shape_{1,2,3,6}` (W1–W4) | 1, 2, 3, 6 | PASS; 6 candidates: ~2,600 paths, ~1 min |
-| `check_waterfall_gate_{1,2}` (W5) | 1, 2 | PASS; 2 candidates: ~320 paths, ~80 s |
+| `check_waterfall_gate_{1,2,3}` (W5) | 1, 2, 3 | PASS on bitwuzla; 3 candidates: ~900 paths, ~40 s (in CI) |
+| `check_waterfall_gate_6` (W5) | 6 | PASS on bitwuzla, ~4,300 paths, ~5 min (local only) |
 | `check_sort_{2,3,4}` | 2, 3, 4 | PASS; 4 candidates: ~5,600 paths, ~80 s |
 | `check_proRataMin_fullLegIsQuote` | n/a | PASS |
 
 Six candidates is one more than `MAX_LEGS`, so the leg cap is reached. The
-W5 check stops at two candidates: with three, one query on products of
-symbolic prices runs past 10 minutes. Two already reach every state the gate
-can be in (the initial reference, a contested candidate that triggers the one
-refinement, a candidate placed after it). Whether leg i passed depends only on
-candidate i and the reference current at that moment. `gate_2` sets its own
-10-minute solver timeout with `@custom:halmos`; the default 60 s is too short
-for it.
+gate checks run on **bitwuzla**, selected per check with `@custom:halmos`.
+Their queries compare products of symbolic prices, which Yices handles badly:
+with Yices, three candidates ran past 10 minutes on one query and two took
+~80 s. Everything else stays on Yices, which is faster there (`check_execute_4`
+times out on bitwuzla). Halmos downloads bitwuzla on first use, which needs
+`HALMOS_ALLOW_DOWNLOAD=1`. It verifies the pinned release's sha256 first.
 
 **Mutation-tested:**
 
@@ -238,9 +270,8 @@ lemma needs nothing linking the witness to `U(rem)` beyond assumption (b).
 
 **Together:** the planner checks (the plan has this shape), this check (its
 execution yields the certificate) and the lemma (the certificate implies
-`amountOut >= U(amountIn)`) give no-regret for several venues. One step is
-still covered end to end with a single venue only: the glue in `_planSplit`
-that turns venue quotes into candidates (`_gatherCandidates`).
+`amountOut >= U(amountIn)`) give no-regret for several venues, once the
+candidates themselves are shown well formed (next section).
 
 | Check | Venues | Result (local) |
 |---|---|---|
@@ -261,3 +292,61 @@ took ~4 min), so the check carries its own 10-minute query timeout
 | Per-leg `minOut` check removed from `_dispatchVenue` | yes |
 | Uniswap's output not added to `amountOut` | yes |
 | Uniswap swaps only half of the remainder | yes |
+
+## Candidates: what the planner is fed
+
+The planner checks assume their candidates are well formed.
+`SplitGather.t.sol` proves `_gatherCandidates` only emits such candidates,
+for venues that quote anything at all. It covers both pricing paths: the
+blind two-point probe (including the saturation walk-down) and
+`IPropAMMFillable`. It also covers a hostile venue set. Every candidate
+satisfies:
+
+| | |
+|---|---|
+| G1 | its venue is a whitelisted venue from the set, never the Uniswap fallback (`_executeLegs` would run such a leg *as* the Uniswap leg), and no venue appears twice |
+| G2 | `0 < fill <= amountIn` and `0 < out <= uint128.max`, the bounds the planner checks assume and the `proRataMin` no-overflow argument relies on |
+| G3 | `(fill, out)` is a quote that venue actually returned, never a price the router made up or rescaled |
+
+| Check | Venues | Result (local) |
+|---|---|---|
+| `check_gather_fillable_{1,3}` | 1, 3 fillable | PASS; 3: ~125 paths, ~7 s (in CI) |
+| `check_gather_blind_1`, `check_gather_mixed_2` | 1 blind; 1 blind + 1 fillable | PASS; mixed: ~270 paths, ~20 s (in CI) |
+| `check_gather_anyVenueSet` | 4 slots, each any of 2 venues / the fallback / a non-whitelisted address | PASS, ~3,400 paths, ~105 s (in CI) |
+| `check_gather_blind_2` | 2 blind | PASS, ~2,000 paths, ~5 min (local only) |
+
+`_collectVenues` reads an `EnumerableSet`, so in practice the set never holds
+a duplicate, and holds the fallback only if an admin whitelisted it.
+`check_gather_anyVenueSet` checks `_gatherCandidates`' own defences against
+both anyway.
+
+**Mutation-tested:**
+
+| Mutation | Caught by |
+|---|---|
+| Duplicate venues not skipped | `anyVenueSet` |
+| The fallback not skipped | `anyVenueSet` |
+| `out <= uint128.max` filter removed (the fillable path's only bound) | `fillable_1` |
+| An over-reporting `quoteFillable` clamped to `amountIn` instead of discarded | `fillable_1` |
+| The saturation walk-down reports twice the size it quoted | `blind_1` |
+
+## No-regret for many venues, all together
+
+| Step | What is proven | Where |
+|---|---|---|
+| Quotes → candidates | G1–G3 | `SplitGather.t.sol` |
+| Candidates → plan | W1–W5, sort | `SplitPlanner.t.sol` |
+| Plan → execution | C1–C3 (execution half) | `SplitExecution.t.sol` |
+| Certificate → `amountOut >= U(amountIn)` | lemmas A–D | `no_regret_lemma.py` |
+| All of it at once | C1–C3, end to end | `SplitNoRegret.t.sol` (one venue; two on the fillable path) |
+
+Each step is checked for up to `MAX_LEGS` venues or candidates (the planner
+for one more), except where its table above says otherwise. The remaining
+weak links:
+
+- **The composition is by argument.** Each step's checked output is the next
+  step's assumed input. One run covers the whole router only up to two
+  venues, and only on the fillable path.
+- **The blind-probe candidate check runs with up to 2 blind venues.** Blind
+  venues are probed independently; the only cross-venue logic is dedupe and
+  the fallback skip, which `check_gather_anyVenueSet` covers.
