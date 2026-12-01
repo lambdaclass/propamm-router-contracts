@@ -2,6 +2,12 @@
 
 All notable changes to the Python SDK (`propamm`) are documented here.
 
+## [1.12.0] - 2026-12-01
+
+### Added
+
+- `JOLT` venue constant in `common.pamms`, plus its `jolt` entry in `PAMMS`.
+
 ## [1.11.0] - 2026-11-17
 
 ### Changed

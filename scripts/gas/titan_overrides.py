@@ -90,6 +90,7 @@ WHITELIST_VENUES: dict[str, str] = {
     "goliath": "0x4367985A63063fc970b009c6E599e9225181f551",
     "kaliber": "0xb8D4E06E3038B07B4376ba3020EABCE69F673463",
     "wilbrr": "0x6E27bB694393840e253262361B79187d4899e9CF",
+    "jolt": "0xc72F21E158B62658fdCb745D786A43A205030f3c",
 }
 _VENUE_BY_ADDR = {addr.lower(): name for name, addr in WHITELIST_VENUES.items()}
 

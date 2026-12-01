@@ -12,6 +12,7 @@ export const STELAXIS: Address = "0x77047Af6CD8f7f84d96A020a2833d24916b75FDE";
 export const GOLIATH: Address = "0x4367985A63063fc970b009c6E599e9225181f551";
 export const KALIBER: Address = "0xb8D4E06E3038B07B4376ba3020EABCE69F673463";
 export const WILBRR: Address = "0x6E27bB694393840e253262361B79187d4899e9CF";
+export const JOLT: Address = "0xc72F21E158B62658fdCb745D786A43A205030f3c";
 
 /**
  * Curated propAMM name → venue address mapping, for the `venues` option of
@@ -32,6 +33,7 @@ export const PAMMS = {
   goliath: GOLIATH,
   kaliber: KALIBER,
   wilbrr: WILBRR,
+  jolt: JOLT,
 } as const satisfies Record<string, Address>;
 
 export type PammName = keyof typeof PAMMS;

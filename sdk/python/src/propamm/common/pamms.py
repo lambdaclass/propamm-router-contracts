@@ -16,6 +16,7 @@ STELAXIS: ChecksumAddress = to_checksum_address("0x77047Af6CD8f7f84d96A020a2833d
 GOLIATH: ChecksumAddress = to_checksum_address("0x4367985A63063fc970b009c6E599e9225181f551")
 KALIBER: ChecksumAddress = to_checksum_address("0xb8D4E06E3038B07B4376ba3020EABCE69F673463")
 WILBRR: ChecksumAddress = to_checksum_address("0x6E27bB694393840e253262361B79187d4899e9CF")
+JOLT: ChecksumAddress = to_checksum_address("0xc72F21E158B62658fdCb745D786A43A205030f3c")
 
 #: Curated propAMM name -> venue address mapping, for the ``venues`` option of
 #: quotes and swaps.
@@ -34,6 +35,7 @@ PAMMS: dict[str, ChecksumAddress] = {
     "goliath": GOLIATH,
     "kaliber": KALIBER,
     "wilbrr": WILBRR,
+    "jolt": JOLT,
 }
 
 #: Titan publishes each maker's data under the maker's quote address, which for
