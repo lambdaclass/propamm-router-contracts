@@ -12,7 +12,7 @@ uv tool install halmos==0.3.3              # once; needs Python >= 3.11
 
 FOUNDRY_PROFILE=halmos halmos              # everything, incl. the slow checks (hours)
 FOUNDRY_PROFILE=halmos halmos --function 'check_(noRegretCertificate_one|custody_oneFillable)'   # what CI runs
-FOUNDRY_PROFILE=halmos halmos --function 'check_custody_(oneVenue|eth|fee)'   # ~2 h, local only
+FOUNDRY_PROFILE=halmos halmos --function 'check_custody_(oneVenue|eth|fee)'   # ~2.5 h, local only
 
 python3 test/halmos/no_regret_lemma.py     # the arithmetic half; needs z3-solver
 ```
@@ -111,8 +111,8 @@ that does not revert then ends with:
 
 | | |
 |---|---|
-| K1 | the user paid exactly `amountIn` (from a balance larger than it) |
-| K2 | the recipient received exactly the returned `amountOut`, and `amountOut >= amountOutMin`; with a frontend fee, the fee recipient got exactly `gross * bps / 10_000` and the recipient the rest |
+| K1 | the user paid exactly `amountIn` (from a balance larger than it) and received none of the output |
+| K2 | the recipient received exactly the returned `amountOut`, and `amountOut >= amountOutMin`; with a frontend fee, the fee recipient got exactly `gross * bps / 10_000` and the recipient the rest. Everything the legs delivered reached the recipient or the fee recipient |
 | K3 | Σ executed venue-leg inputs + the Uniswap input `== amountIn` |
 | K4 | no venue pulled anything out of the router |
 | K5 | the router's balance of each token changed by exactly what venues sent it, including input a venue sent back, and its ETH balance did not change. It lost none of its dust. Input a venue sends back stays in the router until recovered with `rescueTokens` |
@@ -141,12 +141,15 @@ pricing path chose the legs, and the blind probe costs ~10x more paths.
 
 | Check | Entrypoint, in -> out | Pricing path | Result (local) |
 |---|---|---|---|
-| `check_custody_oneFillableVenue` | `swapSplitV1`, ERC-20 -> ERC-20 | `quoteFillable` | PASS, ~6,000 paths, ~6 min (in CI) |
-| `check_custody_oneVenue` | `swapSplitV1`, ERC-20 -> ERC-20 | blind probe | PASS, ~48,000 paths, ~1 h |
-| `check_custody_ethIn` | `swapSplitV1`, ETH -> ERC-20 | `quoteFillable` | PASS, ~5,400 paths, ~5 min |
+| `check_custody_oneFillableVenue` | `swapSplitV1`, ERC-20 -> ERC-20 | `quoteFillable` | PASS, ~7,500 paths, ~9 min* (in CI) |
+| `check_custody_oneVenue` | `swapSplitV1`, ERC-20 -> ERC-20 | blind probe | PASS, ~58,000 paths, ~1 h 15 min* |
+| `check_custody_ethIn` | `swapSplitV1`, ETH -> ERC-20 | `quoteFillable` | PASS, ~7,800 paths, ~7 min* |
 | `check_custody_ethOut` | `swapSplitV1`, ERC-20 -> ETH | `quoteFillable` | PASS, ~9,100 paths, ~7 min |
-| `check_custody_fee` | `swapSplitWithFeeV1`, ERC-20 -> ERC-20 | `quoteFillable` | PASS, ~25,600 paths, ~27 min |
+| `check_custody_fee` | `swapSplitWithFeeV1`, ERC-20 -> ERC-20 | `quoteFillable` | PASS, ~30,700 paths, ~32 min* |
 | `check_custody_feeEthOut` | `swapSplitWithFeeV1`, ERC-20 -> ETH (fee paid in ETH) | `quoteFillable` | PASS, ~25,800 paths, ~22 min |
+| `check_custody_feeEthIn` | `swapSplitWithFeeV1`, ETH -> ERC-20 | `quoteFillable` | PASS, ~30,100 paths, ~30 min* |
+
+\* Measured with two Halmos runs sharing the machine, so somewhat slower than a run on its own.
 
 Only the first runs in CI: GitHub's hosted runners take about 4x as long as a
 laptop, and the per-PR Halmos job already takes ~42 min of its 60.
@@ -163,6 +166,7 @@ laptop, and the per-PR Halmos job already takes ~42 min of its 60.
 | Fee computed at `bps + 1` | `fee` | yes |
 | Recipient paid 1 wei less than the net | `fee` | yes |
 | Router unwraps 1 wei less ETH than delivered | `ethOut` | yes |
+| With a zero fee, router sends 1 wei of the output to another address | `fee` | yes (only by K2's delivery check) |
 
 The R1 quote-phase balance check (`_planSplit`) is not exercised: a venue here
 can only take router funds through an allowance, and K4/K6 show none exists.
