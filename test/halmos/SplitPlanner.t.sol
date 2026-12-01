@@ -27,9 +27,12 @@ import {PlannerHarness} from "./mocks/PlannerHarness.sol";
 ///       `minOut == proRataMin(out, fill, input)`;
 ///   W4  only the LAST venue leg can be partial, and a partial leg leaves no
 ///       Uniswap leg (it took everything that was left);
-///   W5  every venue leg beat a Uniswap reference quote taken at a size in
-///       [1, amountIn]: out * s > U(s) * fill. This is certificate fact C1 of
-///       `SplitNoRegret` for its planning half, now for many legs.
+///   W5  assuming every Uniswap reference quote succeeds (assumption (d) of
+///       `SplitNoRegret`), every venue leg beat a Uniswap reference quote
+///       taken at a size in [1, amountIn]: out * s > U(s) * fill. A failed
+///       reference quote is read as 0 and lets every venue through. This is
+///       certificate fact C1 of `SplitNoRegret` for its planning half, now
+///       for many legs.
 ///
 /// `sortByRateDesc` returns a permutation of its input (nothing lost,
 /// duplicated or altered) ordered by rate out/fill, highest first, ties broken
