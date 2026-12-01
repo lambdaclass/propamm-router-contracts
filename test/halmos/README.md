@@ -362,7 +362,7 @@ satisfies:
 |---|---|---|
 | `check_gather_fillable_{1,3}` | 1, 3 fillable | PASS; 3: ~125 paths, ~7 s (in CI) |
 | `check_gather_blind_1`, `check_gather_mixed_2` | 1 blind; 1 blind + 1 fillable | PASS; mixed: ~270 paths, ~20 s (in CI) |
-| `check_gather_anyVenueSet` | 4 slots, each any of 2 venues / the fallback / a non-whitelisted address | PASS, ~3,400 paths, ~105 s (in CI) |
+| `check_gather_anyVenueSet` | 4 slots, each any of 2 venues / the fallback / a deployed but non-whitelisted venue | PASS, ~3,400 paths, ~105 s (in CI) |
 | `check_gather_blind_2` | 2 blind | PASS, ~2,000 paths, ~5 min (local only) |
 
 `_collectVenues` reads an `EnumerableSet`, so in practice the set never holds
@@ -376,6 +376,7 @@ both anyway.
 |---|---|
 | Duplicate venues not skipped | `anyVenueSet` |
 | The fallback not skipped | `anyVenueSet` |
+| Whitelist check in `_probeVenue` removed (needs a non-whitelisted venue that can quote) | `anyVenueSet` |
 | `out <= uint128.max` filter removed (the fillable path's only bound) | `fillable_1` |
 | An over-reporting `quoteFillable` clamped to `amountIn` instead of discarded | `fillable_1` |
 | The saturation walk-down reports twice the size it quoted | `blind_1` |

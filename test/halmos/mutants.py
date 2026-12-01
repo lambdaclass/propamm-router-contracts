@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 ROUTER = "src/PropAMMRouter.sol"
 PLANNER = "src/libraries/SplitPlanner.sol"
 UNIV3 = "src/libraries/UniV3Router.sol"
+FEES = "src/libraries/FrontendFees.sol"
 
 
 @dataclass
@@ -120,6 +121,27 @@ MUTANTS = [
         amountOut = IV3SwapRouter(swapRouter)
             .exactInputSingle(""")],
            "check_custody_oneFillableVenue", expect="survives"),
+    Mutant("custody-fee-bps-plus-one", "custody", "frontend fee computed at bps + 1",
+           FEES, [("_feeAmount(delivered, fee.bps)", "_feeAmount(delivered, fee.bps + 1)")],
+           r"check_custody_fee\(", "SplitCustodyHalmos"),
+    Mutant("custody-fee-recipient-short", "custody", "recipient paid 1 wei less than the net",
+           FEES, [("IERC20(tokenOut).safeTransfer(recipient, net);",
+                   "IERC20(tokenOut).safeTransfer(recipient, net - 1);")],
+           r"check_custody_fee\(", "SplitCustodyHalmos"),
+    Mutant("custody-fee-zero-leak", "custody",
+           "with a zero fee, 1 wei of the output goes to another address (only K2's delivery check sees it)",
+           FEES, [("""            if (net > 0) {
+                IERC20(tokenOut).safeTransfer(recipient, net);""",
+                   """            if (feeAmt == 0 && net > 1) {
+                IERC20(tokenOut).safeTransfer(address(0xdEaD), 1);
+                net -= 1;
+            }
+            if (net > 0) {
+                IERC20(tokenOut).safeTransfer(recipient, net);""")],
+           r"check_custody_fee\(", "SplitCustodyHalmos"),
+    Mutant("custody-ethout-unwrap-short", "custody", "router unwraps 1 wei less ETH than delivered",
+           ROUTER, [("IWETH(WETH).withdraw(amount);", "IWETH(WETH).withdraw(amount - 1);")],
+           r"check_custody_ethOut\(", "SplitCustodyHalmos"),
 
     # --- Planner (SplitPlanner.t.sol) -------------------------------------
     Mutant("planner-gate-removed", "planner", "_waterfall price gate removed",
@@ -172,6 +194,9 @@ MUTANTS = [
     # --- Candidates (SplitGather.t.sol) -----------------------------------
     Mutant("gather-dedupe-removed", "gather", "duplicate venues not skipped",
            ROUTER, [("if (dup) continue;", "")],
+           "check_gather_anyVenueSet", "SplitGatherHalmos"),
+    Mutant("gather-whitelist-removed", "gather", "whitelist check in _probeVenue removed",
+           ROUTER, [("        if (!_isVenue(venue)) return (0, 0);\n", "")],
            "check_gather_anyVenueSet", "SplitGatherHalmos"),
     Mutant("gather-fallback-not-skipped", "gather", "the fallback not skipped",
            ROUTER, [("if (venueSet[i] == fallbackSwapRouter) continue;", "")],
