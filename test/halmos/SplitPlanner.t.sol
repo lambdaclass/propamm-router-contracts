@@ -44,7 +44,8 @@ import {PlannerHarness} from "./mocks/PlannerHarness.sol";
 /// monotone in the leg size.
 ///
 /// Candidates satisfy what `_gatherCandidates` guarantees: distinct venues,
-/// 0 < fill <= amountIn, 0 < out <= uint128.max. Uniswap reference outputs are
+/// 0 < fill <= amountIn, 0 < out <= uint128.max (proven in `SplitGather.t.sol`,
+/// G1-G2). Uniswap reference outputs are
 /// assumed <= uint128.max (assumption (c) of `SplitNoRegret`).
 contract SplitPlannerHalmos is Test, SymTest {
     PlannerHarness internal planner;
@@ -87,19 +88,30 @@ contract SplitPlannerHalmos is Test, SymTest {
         _checkWaterfall(6, amountIn, true, false);
     }
 
-    /// @dev The gate checks stop at two candidates: with three, a query on the
-    /// products of symbolic prices runs past 10 minutes. Two is enough to reach
-    /// every state the gate can be in (initial reference, a contested candidate
-    /// that triggers the one refinement, a candidate placed after it), and
-    /// whether leg i passed depends only on candidate i and the reference
-    /// current at that moment, never on how many candidates came before it.
+    /// @dev The gate checks run on bitwuzla. Their queries compare products of
+    /// symbolic prices, which Yices handles badly: with Yices, three
+    /// candidates ran past 10 minutes on one query; with bitwuzla, three take
+    /// ~40 s and six (one over `MAX_LEGS`, so the leg cap is reached) ~5 min.
+    /// The other checks stay on Yices, which is faster for them.
+    /// @custom:halmos --solver bitwuzla --solver-timeout-assertion 600000
     function check_waterfall_gate_1(uint256 amountIn) public {
         _checkWaterfall(1, amountIn, false, true);
     }
 
-    /// @custom:halmos --solver-timeout-assertion 600000
+    /// @custom:halmos --solver bitwuzla --solver-timeout-assertion 600000
     function check_waterfall_gate_2(uint256 amountIn) public {
         _checkWaterfall(2, amountIn, false, true);
+    }
+
+    /// @custom:halmos --solver bitwuzla --solver-timeout-assertion 600000
+    function check_waterfall_gate_3(uint256 amountIn) public {
+        _checkWaterfall(3, amountIn, false, true);
+    }
+
+    /// @dev One more candidate than `MAX_LEGS`. ~5 min; local only.
+    /// @custom:halmos --solver bitwuzla --solver-timeout-assertion 1800000
+    function check_waterfall_gate_6(uint256 amountIn) public {
+        _checkWaterfall(6, amountIn, false, true);
     }
 
     function _checkWaterfall(uint256 n, uint256 a, bool shape, bool gate) internal {

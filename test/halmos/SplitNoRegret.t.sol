@@ -102,6 +102,16 @@ contract SplitNoRegretHalmos is Test, SymTest {
         _checkCertificate(2, false, amountIn);
     }
 
+    /// @dev Two venues priced through `IPropAMMFillable`: one quote each,
+    /// instead of the blind probe's up-to-ten, so the whole router closes
+    /// where `twoVenues` does not. ~20,000 paths, ~35 min, local only. On
+    /// bitwuzla: with Yices, 90 of its queries pass 60 s; bitwuzla solves
+    /// each in ~1 s.
+    /// @custom:halmos --solver bitwuzla
+    function check_noRegretCertificate_twoFillableVenues(uint256 amountIn) public {
+        _checkCertificate(2, true, amountIn);
+    }
+
     function _checkCertificate(uint256 nVenues, bool fillable, uint256 a) internal {
         for (uint256 i = 0; i < nVenues; i++) {
             venues.push(fillable ? new SymFillableVenue() : new SymVenue());
