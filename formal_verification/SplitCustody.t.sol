@@ -5,8 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
-import {PropAMMRouter} from "../../src/PropAMMRouter.sol";
-import {MockERC20} from "../mocks/MockERC20.sol";
+import {PropAMMRouter} from "../src/PropAMMRouter.sol";
+import {MockERC20} from "../test/mocks/MockERC20.sol";
 import {SymUniswap} from "./mocks/SymUniswap.sol";
 import {SymNastyVenue} from "./mocks/SymNastyVenue.sol";
 

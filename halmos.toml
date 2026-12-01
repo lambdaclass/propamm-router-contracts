@@ -1,6 +1,6 @@
-# Halmos symbolic checks live in test/halmos/ as `check_*` functions, which
-# `forge test` ignores. Run with the `halmos` Foundry profile (see
-# foundry.toml for why it exists):
+# Halmos symbolic checks live in formal_verification/ as `check_*` functions.
+# This file stays at the repo root because that is where Halmos looks for it.
+# Run with the `halmos` Foundry profile (see foundry.toml for why it exists):
 #
 #   FOUNDRY_PROFILE=halmos halmos
 #

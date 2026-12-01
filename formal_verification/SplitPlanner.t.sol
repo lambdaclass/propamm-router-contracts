@@ -5,8 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
-import {PropAMMRouter} from "../../src/PropAMMRouter.sol";
-import {SplitPlanner} from "../../src/libraries/SplitPlanner.sol";
+import {PropAMMRouter} from "../src/PropAMMRouter.sol";
+import {SplitPlanner} from "../src/libraries/SplitPlanner.sol";
 import {SymUniswap} from "./mocks/SymUniswap.sol";
 import {PlannerHarness} from "./mocks/PlannerHarness.sol";
 

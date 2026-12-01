@@ -24,8 +24,12 @@ jobs:
       - name: Build
         run: forge build
 
+      # formal_verification/ is outside the default profile's src/test/script,
+      # so plain `forge fmt --check` does not see it.
       - name: Check formatting
-        run: forge fmt --check
+        run: |
+          forge fmt --check
+          forge fmt --check formal_verification
 
       # Fork suites are deliberately OFF the PR gate. They read live propAMM
       # state, and most lanes are stale at any given block, so a red X here
@@ -59,12 +63,12 @@ jobs:
 
       # The arithmetic half of the no-regret proof. z3-solver comes with Halmos.
       - name: No-regret lemma (Z3)
-        run: "$(uv tool dir)/halmos/bin/python test/halmos/no_regret_lemma.py"
+        run: "$(uv tool dir)/halmos/bin/python formal_verification/no_regret_lemma.py"
 
       # No-regret: one venue, on both pricing paths (blind probe and
       # IPropAMMFillable); the two-venue check does not finish in 2 hours.
       # Custody: the IPropAMMFillable check only; the blind-probe one takes
-      # about an hour and runs locally. See test/halmos/README.md.
+      # about an hour and runs locally. See formal_verification/README.md.
       # Non-blocking until runtimes on hosted runners are known (the lemma
       # step above IS blocking). Halmos exits 0 on a run that hit the loop
       # bound, found only unknown counterexamples, or reverted on every path,
@@ -104,6 +108,14 @@ jobs:
 
       - name: Install Halmos
         run: uv tool install --python 3.12 halmos==0.3.3
+
+      # Blocking: the default profile's `forge build` above never compiles
+      # formal_verification/, so this is where a compile error there fails CI.
+      # Halmos reuses this build.
+      - name: Build the checks
+        env:
+          FOUNDRY_PROFILE: halmos
+        run: forge build
 
       # Non-blocking for the same reason as the router checks. A TIMEOUT is not
       # a proof either, so it fails the step like the incomplete-run warnings.

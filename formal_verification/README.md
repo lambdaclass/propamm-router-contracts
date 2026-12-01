@@ -1,23 +1,38 @@
-# Symbolic checks (Halmos)
+# Formal verification
 
 Properties of the split / multi-leg path (`swapSplitV1`) proven over the real
 router bytecode with [Halmos](https://github.com/a16z/halmos), for **every**
 input and every behaviour of the venues, within stated bounds.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `Split*.t.sol` | the Halmos checks (`check_*` functions) |
+| `mocks/` | symbolic venues and Uniswap, and `PlannerHarness` (exposes the router's internal planning and execution code) |
+| `no_regret_lemma.py` | the arithmetic half of no-regret (z3) |
+| `mutants.py` | mutation tests for the checks |
+
+Two config files stay at the repo root, because that is where the tools look
+for them: `halmos.toml` and the `[profile.halmos]` section of `foundry.toml`.
+The checks also share `test/mocks/MockERC20.sol` with the regular suite.
 
 ## Running
 
 ```sh
 uv tool install halmos==0.3.3              # once; needs Python >= 3.11
 
-FOUNDRY_PROFILE=halmos halmos              # everything, incl. the slow checks (hours)
-FOUNDRY_PROFILE=halmos halmos --function 'check_(noRegretCertificate_one|custody_oneFillable)'   # what CI runs
-FOUNDRY_PROFILE=halmos halmos --function check_custody_oneVenue   # ~1 h, local only
-FOUNDRY_PROFILE=halmos halmos --contract SplitPlannerHalmos   # the planner, ~5 min
-FOUNDRY_PROFILE=halmos halmos --function 'check_execute_[123]\('   # execution, ~2 min (4: ~12 min, 5: ~2 h)
-FOUNDRY_PROFILE=halmos halmos --contract SplitGatherHalmos       # candidates, ~7 min
+export FOUNDRY_PROFILE=halmos HALMOS_ALLOW_DOWNLOAD=1   # the second: some checks fetch bitwuzla once
 
-python3 test/halmos/no_regret_lemma.py     # the arithmetic half; needs z3-solver
-python3 test/halmos/mutants.py             # mutation tests, see below (~1-2 h)
+halmos                                     # everything, incl. the slow checks (hours)
+halmos --function 'check_(noRegretCertificate_one|custody_oneFillable)'   # CI: router job
+halmos --function check_custody_oneVenue  # ~1 h, local only
+halmos --contract SplitPlannerHalmos       # the planner, ~5 min
+halmos --function 'check_execute_[123]\('  # execution, ~2 min (4: ~12 min, 5: ~2 h)
+halmos --contract SplitGatherHalmos        # candidates, ~7 min
+
+python3 formal_verification/no_regret_lemma.py     # the arithmetic half; needs z3-solver
+python3 formal_verification/mutants.py             # mutation tests, see below (~1-2 h)
 ```
 
 The `halmos` Foundry profile exists for one reason: Forge's default
@@ -25,8 +40,8 @@ The `halmos` Foundry profile exists for one reason: Forge's default
 `vm.deployCode` cheatcode, which Halmos does not implement. `via_ir` stays on —
 the router does not compile without it.
 
-`check_*` functions are ignored by `forge test`, so these never slow down the
-regular suite.
+The default profile never compiles `formal_verification/` (only the `halmos`
+profile points `test` at it), so the checks never slow down `forge test`.
 
 ### Mutation tests
 
@@ -38,10 +53,10 @@ apply. A counterexample means the mutant was **caught**. The mutation tables
 below are its output.
 
 ```sh
-python3 test/halmos/mutants.py --list            # every mutant, its group and its check
-python3 test/halmos/mutants.py planner gather    # by group: noregret custody planner execution gather
-python3 test/halmos/mutants.py sort-reversed     # one mutant
-python3 test/halmos/mutants.py -j 2 --keep       # fewer parallel runs; keep trees and logs
+python3 formal_verification/mutants.py --list            # every mutant, its group and its check
+python3 formal_verification/mutants.py planner gather    # by group: noregret custody planner execution gather
+python3 formal_verification/mutants.py sort-reversed     # one mutant
+python3 formal_verification/mutants.py -j 2 --keep       # fewer parallel runs; keep trees and logs
 ```
 
 It exits non-zero unless every mutant has its expected outcome. One mutant

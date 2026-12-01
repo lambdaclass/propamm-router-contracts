@@ -12,7 +12,7 @@ Z3's nonlinear integer arithmetic can. Integers are sound here: the Halmos side
 runs under the router's own bounds (amounts and quotes <= uint128), so no
 product in the certificate wraps in uint256.
 
-Run:  python3 test/halmos/no_regret_lemma.py   (needs `z3-solver`; Halmos ships it)
+Run:  python3 formal_verification/no_regret_lemma.py   (needs `z3-solver`; Halmos ships it)
 
 Names:
   a      amountIn                    ua    U(a), Uniswap's output for the whole order

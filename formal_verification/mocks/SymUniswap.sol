@@ -5,7 +5,7 @@ import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IQuoterV2} from "@uniswap/v3-periphery/contracts/interfaces/IQuoterV2.sol";
 import {IV3SwapRouter} from "@uniswap/swap-router-contracts/contracts/interfaces/IV3SwapRouter.sol";
-import {MockERC20} from "../../mocks/MockERC20.sol";
+import {MockERC20} from "../../test/mocks/MockERC20.sol";
 
 /// @notice A Uniswap fallback whose price curve `U` is an UNKNOWN function,
 /// sampled lazily. The first time a size `x` is asked about — by the quoter or
