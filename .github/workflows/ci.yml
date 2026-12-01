@@ -109,9 +109,9 @@ jobs:
       - name: Install Halmos
         run: uv tool install --python 3.12 halmos==0.3.3
 
-      # Blocking: the default profile's `forge build` above never compiles
-      # formal_verification/, so this is where a compile error there fails CI.
-      # Halmos reuses this build.
+      # Blocking: the `contracts` job builds with the default profile, which
+      # never compiles formal_verification/, so this is where a compile error
+      # there fails CI. Halmos reuses this build ("No files changed").
       - name: Build the checks
         env:
           FOUNDRY_PROFILE: halmos

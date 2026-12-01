@@ -30,8 +30,10 @@ remappings = [
 # the checks (the default profile never compiles them, so `forge test` stays
 # as it was). `dynamic_test_linking` must be off: it compiles
 # `new Contract()` in tests into the `vm.deployCode` cheatcode, which Halmos
-# does not implement. A separate `out` keeps the two builds' caches apart.
+# does not implement. A separate `out` and `cache_path` keep the two builds
+# apart; with a shared cache, every switch between them recompiles everything.
 [profile.halmos]
 test = "formal_verification"
 out = "out-halmos"
+cache_path = "cache-halmos"
 dynamic_test_linking = false

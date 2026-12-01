@@ -189,7 +189,9 @@ MUTANTS = [
            r"check_gather_blind_1\(", "SplitGatherHalmos"),
 ]
 
-COPY_IGNORE = shutil.ignore_patterns(".git", "lib", "out", "out-halmos", "cache", "sdk", "node_modules")
+COPY_IGNORE = shutil.ignore_patterns(
+    ".git", "lib", "out", "out-halmos", "cache", "cache-halmos", "sdk", "node_modules"
+)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 

@@ -22,14 +22,17 @@ The checks also share `test/mocks/MockERC20.sol` with the regular suite.
 ```sh
 uv tool install halmos==0.3.3              # once; needs Python >= 3.11
 
-export FOUNDRY_PROFILE=halmos HALMOS_ALLOW_DOWNLOAD=1   # the second: some checks fetch bitwuzla once
+export HALMOS_ALLOW_DOWNLOAD=1             # some checks fetch bitwuzla once
 
-halmos                                     # everything, incl. the slow checks (hours)
-halmos --function 'check_(noRegretCertificate_one|custody_oneFillable)'   # CI: router job
-halmos --function check_custody_oneVenue  # ~1 h, local only
-halmos --contract SplitPlannerHalmos       # the planner, ~5 min
-halmos --function 'check_execute_[123]\('  # execution, ~2 min (4: ~12 min, 5: ~2 h)
-halmos --contract SplitGatherHalmos        # candidates, ~7 min
+# FOUNDRY_PROFILE=halmos goes on each command, NOT exported: the profile points
+# `test` at formal_verification/, so a later `forge test` in the same shell
+# would run none of the regular suite and still report success.
+FOUNDRY_PROFILE=halmos halmos              # everything, incl. the slow checks (hours)
+FOUNDRY_PROFILE=halmos halmos --function 'check_(noRegretCertificate_one|custody_oneFillable)'   # CI: router job
+FOUNDRY_PROFILE=halmos halmos --function check_custody_oneVenue   # ~1 h, local only
+FOUNDRY_PROFILE=halmos halmos --contract SplitPlannerHalmos       # the planner, ~5 min
+FOUNDRY_PROFILE=halmos halmos --function 'check_execute_[123]\('  # execution, ~2 min (4: ~12 min, 5: ~2 h)
+FOUNDRY_PROFILE=halmos halmos --contract SplitGatherHalmos        # candidates, ~7 min
 
 python3 formal_verification/no_regret_lemma.py     # the arithmetic half; needs z3-solver
 python3 formal_verification/mutants.py             # mutation tests, see below (~1-2 h)
