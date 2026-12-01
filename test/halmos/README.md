@@ -199,6 +199,13 @@ are `<= uint128.max`, assumption (c) above.
 
 W5 is certificate fact C1 of the no-regret proof, now for many legs.
 
+Not proven: that `_waterfall` never reverts. Halmos skips runs that revert, so
+W1–W5 hold for every plan it returns, but a bug that made it revert for some
+inputs would pass these checks. A revert leaves the user's funds untouched;
+the swap just fails. Checking it with a `try`/`catch` around the call works
+(it catches a planner mutated to revert on small orders), but makes these
+checks too slow for CI.
+
 **`sortByRateDesc`** returns a permutation of its input (nothing lost,
 duplicated or altered), ordered by rate `out / fill`, highest first, with ties
 going to the larger fill. The test states this order itself instead of
