@@ -195,7 +195,7 @@ are `<= uint128.max`, assumption (c) above.
 | W2 | at most `MAX_LEGS` venue legs, then at most one Uniswap leg, last, with a positive input and `minOut == 0` |
 | W3 | venue leg i is candidate i (no candidate is skipped to place a later one), its input is in `(0, fill]`, and `minOut == proRataMin(out, fill, input)` |
 | W4 | only the last venue leg can be partial, and a partial leg leaves no Uniswap leg |
-| W5 | every venue leg beat a Uniswap reference quote taken at a size `s` in `[1, amountIn]`: `out * s > U(s) * fill` |
+| W5 | assuming every Uniswap reference quote succeeds (assumption (d) above), every venue leg beat a Uniswap reference quote taken at a size `s` in `[1, amountIn]`: `out * s > U(s) * fill`. A failed reference quote is read as 0 and lets every venue through |
 
 W5 is certificate fact C1 of the no-regret proof, now for many legs.
 
