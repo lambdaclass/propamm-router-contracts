@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.35;
 
-import {MockERC20} from "../../mocks/MockERC20.sol";
+import {MockERC20} from "../../test/mocks/MockERC20.sol";
 
 /// @notice WETH9 stand-in for the Halmos checks, `vm.etch`ed at the mainnet
 /// WETH address the router hard-codes. Unlike `test/mocks/MockWETH.sol` it is

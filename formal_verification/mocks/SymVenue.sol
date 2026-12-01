@@ -3,8 +3,8 @@ pragma solidity ^0.8.35;
 
 import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {IPropAMM} from "../../../src/interfaces/IPropAMM.sol";
-import {MockERC20} from "../../mocks/MockERC20.sol";
+import {IPropAMM} from "../../src/interfaces/IPropAMM.sol";
+import {MockERC20} from "../../test/mocks/MockERC20.sol";
 
 /// @notice A propAMM venue with NO assumed behaviour. Every quote is a fresh
 /// symbolic value, unrelated to any other quote, so the venue's prices can be

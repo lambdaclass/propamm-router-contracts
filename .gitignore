@@ -2,6 +2,7 @@
 cache/
 out/
 out-halmos/
+cache-halmos/
 broadcast/
 
 # Dotenv

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.35;
 
-import {PropAMMRouter} from "../../../src/PropAMMRouter.sol";
-import {SplitPlanner} from "../../../src/libraries/SplitPlanner.sol";
+import {PropAMMRouter} from "../../src/PropAMMRouter.sol";
+import {SplitPlanner} from "../../src/libraries/SplitPlanner.sol";
 
 /// @notice Exposes the router's REAL planning and execution code to the Halmos
 /// checks, with nothing overridden: a venue set goes straight into

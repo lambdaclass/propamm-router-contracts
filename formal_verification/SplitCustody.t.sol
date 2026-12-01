@@ -5,8 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
-import {PropAMMRouter} from "../../src/PropAMMRouter.sol";
-import {MockERC20} from "../mocks/MockERC20.sol";
+import {PropAMMRouter} from "../src/PropAMMRouter.sol";
+import {MockERC20} from "../test/mocks/MockERC20.sol";
 import {SymUniswap} from "./mocks/SymUniswap.sol";
 import {SymNastyVenue} from "./mocks/SymNastyVenue.sol";
 import {SymWETH} from "./mocks/SymWETH.sol";
@@ -105,7 +105,7 @@ contract SplitCustodyHalmos is Test, SymTest {
     }
 
     // The four below are local-only (5-27 min each here, ~4x that on CI's
-    // hosted runners). Timings in test/halmos/README.md.
+    // hosted runners). Timings in formal_verification/README.md.
 
     function check_custody_ethIn(uint256 amountIn, uint256 amountOutMin) public {
         _checkCustody(_venue(true), Mode(true, false, false), amountIn, amountOutMin);

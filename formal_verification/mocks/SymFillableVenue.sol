@@ -2,7 +2,7 @@
 pragma solidity ^0.8.35;
 
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
-import {IPropAMMFillable} from "../../../src/interfaces/IPropAMMFillable.sol";
+import {IPropAMMFillable} from "../../src/interfaces/IPropAMMFillable.sol";
 import {SymVenue} from "./SymVenue.sol";
 
 /// @notice `SymVenue` that also advertises `IPropAMMFillable`, so the router

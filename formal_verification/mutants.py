@@ -16,11 +16,11 @@ this script:
 
 Usage (from the repo root; needs Halmos on PATH):
 
-    python3 test/halmos/mutants.py               # everything (~1-2 h)
-    python3 test/halmos/mutants.py planner gather   # only these groups
-    python3 test/halmos/mutants.py sort-reversed    # one mutant, by name
-    python3 test/halmos/mutants.py --list
-    python3 test/halmos/mutants.py -j 2          # parallel runs (default 4)
+    python3 formal_verification/mutants.py               # everything (~1-2 h)
+    python3 formal_verification/mutants.py planner gather   # only these groups
+    python3 formal_verification/mutants.py sort-reversed    # one mutant, by name
+    python3 formal_verification/mutants.py --list
+    python3 formal_verification/mutants.py -j 2          # parallel runs (default 4)
 
 Exits non-zero unless every mutant has its expected outcome. Standard library
 only.
@@ -214,12 +214,14 @@ MUTANTS = [
            r"check_gather_blind_1\(", "SplitGatherHalmos"),
 ]
 
-COPY_IGNORE = shutil.ignore_patterns(".git", "lib", "out", "out-halmos", "cache", "sdk", "node_modules")
+COPY_IGNORE = shutil.ignore_patterns(
+    ".git", "lib", "out", "out-halmos", "cache", "cache-halmos", "sdk", "node_modules"
+)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def repo_root():
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def apply(tree, m):

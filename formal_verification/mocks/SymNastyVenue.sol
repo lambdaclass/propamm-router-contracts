@@ -4,9 +4,9 @@ pragma solidity ^0.8.35;
 import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
-import {IPropAMM} from "../../../src/interfaces/IPropAMM.sol";
-import {IPropAMMFillable} from "../../../src/interfaces/IPropAMMFillable.sol";
-import {MockERC20} from "../../mocks/MockERC20.sol";
+import {IPropAMM} from "../../src/interfaces/IPropAMM.sol";
+import {IPropAMMFillable} from "../../src/interfaces/IPropAMMFillable.sol";
+import {MockERC20} from "../../test/mocks/MockERC20.sol";
 
 /// @notice A hostile propAMM venue for the CUSTODY checks. On every call it
 /// may:
