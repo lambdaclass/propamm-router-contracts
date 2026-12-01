@@ -13,13 +13,14 @@ pub const STELAXIS: Address = H160(hex!("77047Af6CD8f7f84d96A020a2833d24916b75FD
 pub const GOLIATH: Address = H160(hex!("4367985A63063fc970b009c6E599e9225181f551"));
 pub const KALIBER: Address = H160(hex!("b8D4E06E3038B07B4376ba3020EABCE69F673463"));
 pub const WILBRR: Address = H160(hex!("6E27bB694393840e253262361B79187d4899e9CF"));
+pub const JOLT: Address = H160(hex!("c72F21E158B62658fdCb745D786A43A205030f3c"));
 
 /// Curated propAMM name → venue address mapping, for the `venues` option of
 /// quotes and swaps.
 ///
 /// The Uniswap V3 fallback is intentionally absent: its address is router
 /// configuration, read it via `PropAmmRouter::fallback_swap_router`.
-pub const PAMMS: [(&str, Address); 11] = [
+pub const PAMMS: [(&str, Address); 12] = [
     ("fermi", FERMI),
     ("bebop", BEBOP),
     ("kipseli", KIPSELI),
@@ -31,6 +32,7 @@ pub const PAMMS: [(&str, Address); 11] = [
     ("goliath", GOLIATH),
     ("kaliber", KALIBER),
     ("wilbrr", WILBRR),
+    ("jolt", JOLT),
 ];
 
 /// Titan publishes each maker's data under the maker's quote address, which for
@@ -199,7 +201,7 @@ mod tests {
     /// individual constants and carry no duplicates.
     #[test]
     fn pamms_is_consistent() {
-        assert_eq!(PAMMS.len(), 11);
+        assert_eq!(PAMMS.len(), 12);
         for (name, address) in PAMMS {
             assert_ne!(address, Address::zero(), "{name} is the zero address");
             assert_eq!(

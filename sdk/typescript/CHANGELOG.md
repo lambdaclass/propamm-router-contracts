@@ -2,6 +2,13 @@
 
 All notable changes to the TypeScript SDK (`propamm`) are documented here.
 
+## [1.13.0] - 2026-12-01
+
+### Added
+
+- `JOLT` venue constant in `common/pamms`, plus its `jolt` entry in `PAMMS`
+  (and therefore in the `PammName` union).
+
 ## [1.12.0] - 2026-11-17
 
 ### Changed
