@@ -81,6 +81,42 @@ jobs:
             exit 1
           fi
 
+  # The split planner (sort, waterfall) with up to six candidates. Its own job
+  # so it runs in parallel with the router checks above instead of eating into
+  # their timeout: ~4 min locally, so roughly 15-20 min on a hosted runner.
+  halmos-planner:
+    name: Contracts (Halmos planner checks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+
+      - name: Install Halmos
+        run: uv tool install --python 3.12 halmos==0.3.3
+
+      # Non-blocking for the same reason as the router checks. A TIMEOUT is not
+      # a proof either, so it fails the step like the incomplete-run warnings.
+      - name: Halmos (planner)
+        continue-on-error: true
+        env:
+          FOUNDRY_PROFILE: halmos
+        run: |
+          set -o pipefail
+          halmos --contract SplitPlannerHalmos 2>&1 | tee halmos.log
+          if grep -E 'warnings#(loop-bound|counterexample-unknown|revert-all|internal-error)|\[TIMEOUT\]' halmos.log; then
+            echo "::error::Halmos run is not a complete proof (see above)"
+            exit 1
+          fi
+
   sdk:
     name: SDK (typecheck / lint / format)
     runs-on: ubuntu-latest
