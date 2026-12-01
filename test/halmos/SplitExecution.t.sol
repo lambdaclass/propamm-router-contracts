@@ -48,7 +48,9 @@ import {PlannerHarness} from "./mocks/PlannerHarness.sol";
 /// them, every "is this size an earlier sample?" lookup forked the run.
 ///
 /// Together with the planner checks (the plan has this shape) and the lemma,
-/// this covers no-regret for up to `MAX_LEGS` venues, except for the glue in
+/// this covers no-regret for up to `MAX_LEGS` venues, under the same
+/// assumptions (a)-(d) as `SplitNoRegret` (W5, and so the gate half of C1,
+/// holds only under (d)), except for the glue in
 /// `_planSplit` that turns venue quotes into candidates, which is only
 /// covered end to end with one venue.
 contract SplitExecutionHalmos is Test, SymTest {

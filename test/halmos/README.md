@@ -286,7 +286,9 @@ lemma needs nothing linking the witness to `U(rem)` beyond assumption (b).
 
 **Together:** the planner checks (the plan has this shape), this check (its
 execution yields the certificate) and the lemma (the certificate implies
-`amountOut >= U(amountIn)`) give no-regret for several venues. One step is
+`amountOut >= U(amountIn)`) give no-regret for several venues, under the same
+assumptions (a)–(d) as the one-venue proof. W5, and so the gate half of C1,
+holds only under (d). One step is
 still covered end to end with a single venue only: the glue in `_planSplit`
 that turns venue quotes into candidates (`_gatherCandidates`).
 
