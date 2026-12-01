@@ -40,8 +40,6 @@ contract SplitGatherHalmos is Test, SymTest {
     uint256 internal constant MAX = type(uint128).max;
     address internal constant TIN = address(0x1111);
     address internal constant TOUT = address(0x2222);
-    /// @dev Not whitelisted, no code.
-    address internal constant STRANGER = address(0x3333);
 
     function setUp() public {
         uni = new SymUniswap();
@@ -88,9 +86,12 @@ contract SplitGatherHalmos is Test, SymTest {
     /// holds a duplicate, and holds the fallback only if an admin whitelisted
     /// it. `_gatherCandidates` defends against both anyway. This checks those
     /// defences directly: each of four slots is ANY of two fillable venues,
-    /// the fallback, or a non-whitelisted address.
+    /// the fallback, or a venue that is deployed and quotes like the others but
+    /// is NOT whitelisted (one with no code could never quote, so it would not
+    /// exercise the whitelist check in `_probeVenue`).
     function check_gather_anyVenueSet(uint256 amountIn) public {
         _addVenues(2, 0);
+        address stranger = address(new SymFillableVenue());
         address[] memory set = new address[](4);
         for (uint256 i = 0; i < set.length; i++) {
             // Branches, not `pool[pick]`: Halmos cannot index memory with a
@@ -99,7 +100,7 @@ contract SplitGatherHalmos is Test, SymTest {
             if (pick == 0) set[i] = address(venues[0]);
             else if (pick == 1) set[i] = address(venues[1]);
             else if (pick == 2) set[i] = address(uni);
-            else set[i] = STRANGER;
+            else set[i] = stranger;
         }
         _checkGather(set, amountIn);
     }

@@ -17,8 +17,9 @@ import {SymFillableVenue} from "./mocks/SymFillableVenue.sol";
 ///
 ///     amountOut  >=  U(amountIn),
 ///
-/// for EVERY behaviour of the whitelisted venues — or the call reverts, which
-/// leaves the user whole. Assumed about Uniswap, and nothing else:
+/// up to rounding (see (b)), for every behaviour of the whitelisted venues
+/// that leaves (d) intact — or the call reverts, which leaves the user whole.
+/// Assumed about Uniswap, and nothing else:
 ///   (a) the quoter reports what the swap pays and nothing moves the pool
 ///       mid-transaction — built into `SymUniswap` (one table for both);
 ///   (b) the average rate never improves with size: x <= y => U(x)/x >= U(y)/y.
@@ -26,7 +27,16 @@ import {SymFillableVenue} from "./mocks/SymFillableVenue.sol";
 ///   (c) every Uniswap output the run sees fits in uint128. Past that the
 ///       router clamps a reference quote to zero, which waves every venue
 ///       through the gate (see `_waterfall`); 3.4e38 base units is far outside
-///       any real pool.
+///       any real pool;
+///   (d) every Uniswap reference quote the router takes succeeds — built into
+///       `SymUniswap`, whose quote never reverts. A failed reference quote is
+///       read as 0, which also waves every venue through the gate, and a
+///       venue can cause one by burning gas in its own `quote`. Not checked:
+///       Halmos does not model gas.
+///
+/// (b) holds only up to rounding on real Uniswap V3 (the fee rounds up and the
+/// output down), so the bound is exact only up to a few wei, and can fail for
+/// dust-sized orders.
 ///
 /// The proof has two halves, because the arithmetic linking them is a chain of
 /// products that bit-vector solvers cannot close (measured: Yices times out at

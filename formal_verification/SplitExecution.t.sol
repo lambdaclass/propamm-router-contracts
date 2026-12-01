@@ -49,7 +49,8 @@ import {PlannerHarness} from "./mocks/PlannerHarness.sol";
 ///
 /// Together with the candidate checks (`SplitGather.t.sol`), the planner
 /// checks (the plan has this shape) and the lemma, this covers no-regret for
-/// up to `MAX_LEGS` venues.
+/// up to `MAX_LEGS` venues, under the same assumptions (a)-(d) as
+/// `SplitNoRegret` (W5, and so the gate half of C1, holds only under (d)).
 contract SplitExecutionHalmos is Test, SymTest {
     PlannerHarness internal router;
     SymUniswap internal uni;
