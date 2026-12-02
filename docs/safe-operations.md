@@ -119,16 +119,43 @@ Method: cancel(address caller, address target, bytes data)
 
 ## Upgrades
 
-Same two-step flow. The calldata is `upgradeToAndCall(newImpl, "")`, on UPGRADER,
-7-day delay.
+Same two-step flow. The calldata is `upgradeToAndCall(newImpl, payload)`, on
+UPGRADER, 7-day delay. `payload` is the new implementation's reinitializer call,
+or empty if it has none. **The v1 → v2 upgrade must carry
+`payload = initializeV2()`** (`cast calldata "initializeV2()"`, i.e. `0x5cd8a76b`),
+which sets `maxSplitVenues = 20` in the same transaction. Without it the proxy
+reads `maxSplitVenues = 0` and every split reverts while any venue is listed.
+See [`upgrade-runbook.md`](./upgrade-runbook.md).
 
 `scripts/Upgrade.s.sol` broadcasts from an EOA, so it cannot drive the Safe. Use
 it only to deploy and validate the new implementation and to print `newImpl` and
-the exact `EXEC_DATA`. Then:
+the exact `EXEC_DATA` (set `UPGRADE_CALLDATA` to the payload). Then:
 
 1. Schedule (step 2 above) in the Safe with `target = proxy`, `data = EXEC_DATA`.
 2. After 7 days, execute (step 4) in the same Safe with the same `EXEC_DATA`, or
-   call `upgradeToAndCall(newImpl, "")` on the proxy directly.
+   call `upgradeToAndCall(newImpl, payload)` on the proxy directly with the same
+   `payload`.
+
+## Wiring `setMaxSplitVenues` on the live manager
+
+The live manager ran its one-shot `configureRouter` before `setMaxSplitVenues`
+existed, so the selector is unmapped and falls back to ADMIN. To put it on
+UPGRADER like the other config setters, the ADMIN Safe schedules and executes a
+call **on the manager itself**:
+
+```
+To:     <access manager>
+Method: schedule(address target, bytes data, uint48 when)
+        target = <access manager>
+        data   = setTargetFunctionRole(<router proxy>, [0x301b3551], 1)
+        when   = 0
+```
+
+`0x301b3551` is `setMaxSplitVenues(uint256)`. The delay is the longer of the ADMIN
+Safe's execution delay and the router's target admin delay (7 days). Execute with
+`execute(<access manager>, data)` from the same Safe. It can be scheduled
+alongside the upgrade. Afterwards, `setMaxSplitVenues` follows the UPGRADER row
+below.
 
 Do not let `Upgrade.s.sol` send the `schedule` itself when the role is on the
 Safe — the EOA is not a role holder.
@@ -149,6 +176,6 @@ Safe — the EOA is not a role holder.
 | `pause` | GUARDIAN | 0 | one Safe tx to the router |
 | `unpause` | RESUMER | 1 day | schedule, wait, execute |
 | `addVenue`, `removeVenue` | LISTING | 1 day | schedule, wait, execute |
-| `setFallbackSwapRouter`, `setFallbackQuoter`, `setFallbackFee`, `setPairFee`, `setPairFees`, `rescueTokens` | UPGRADER | 7 days | schedule, wait, execute |
+| `setFallbackSwapRouter`, `setFallbackQuoter`, `setFallbackFee`, `setPairFee`, `setPairFees`, `setMaxSplitVenues`, `rescueTokens` | UPGRADER | 7 days | schedule, wait, execute (`setMaxSplitVenues`: ADMIN until wired, see above) |
 | `upgradeToAndCall` | UPGRADER | 7 days | schedule, wait, execute (see Upgrades) |
 | `grantRole`, `revokeRole`, `setTargetFunctionRole`, ... | ADMIN | per-grant | schedule, wait, execute |

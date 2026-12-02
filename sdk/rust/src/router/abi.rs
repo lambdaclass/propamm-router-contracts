@@ -51,14 +51,16 @@ pub const GET_WHITELISTED_VENUES: &str = "getWhitelistedVenues()";
 pub const WHITELISTED_VENUE_COUNT: &str = "whitelistedVenueCount()";
 pub const WHITELISTED_VENUE_AT: &str = "whitelistedVenueAt(uint256)";
 pub const PAUSED: &str = "paused()";
-/// False once the whitelist outgrows `MAX_SPLIT_VENUES`, i.e. once the split
+/// False once the whitelist outgrows `maxSplitVenues`, i.e. once the split
 /// entrypoints would revert `TooManyVenues`. Check before listing a venue.
 pub const IS_SPLIT_AVAILABLE: &str = "isSplitAvailable()";
 /// Maximum propAMM legs a planned split may place (the Uniswap remainder is
 /// exempt, so a split executes at most `MAX_LEGS + 1`).
 pub const MAX_LEGS: &str = "MAX_LEGS()";
-/// Largest whitelist the split entrypoints can plan over.
-pub const MAX_SPLIT_VENUES: &str = "MAX_SPLIT_VENUES()";
+/// Largest whitelist the split entrypoints can plan over: a storage variable
+/// (20 by default, set via `setMaxSplitVenues`), formerly the
+/// `MAX_SPLIT_VENUES()` constant (12).
+pub const MAX_SPLIT_VENUES: &str = "maxSplitVenues()";
 pub const AUTHORITY: &str = "authority()";
 
 // Administration (access-controlled via the AccessManager authority).
@@ -68,6 +70,7 @@ pub const SET_FALLBACK_QUOTER: &str = "setFallbackQuoter(address)";
 pub const SET_FALLBACK_FEE: &str = "setFallbackFee(uint24)";
 pub const SET_PAIR_FEE: &str = "setPairFee(address,address,uint24)";
 pub const SET_PAIR_FEES: &str = "setPairFees(address[],address[],uint24[])";
+pub const SET_MAX_SPLIT_VENUES: &str = "setMaxSplitVenues(uint256)";
 pub const ADD_VENUE: &str = "addVenue(address)";
 pub const REMOVE_VENUE: &str = "removeVenue(address)";
 pub const PAUSE: &str = "pause()";
@@ -82,6 +85,7 @@ pub const ERC20_ALLOWANCE: &str = "allowance(address,address)";
 pub const SWAPPED_EVENT: &str = "Swapped(address,address,address,uint256,uint256,address,address)";
 pub const FRONTEND_FEE_CHARGED_EVENT: &str = "FrontendFeeCharged(address,address,uint256,address)";
 pub const FALLBACK_FEE_UPDATED_EVENT: &str = "FallbackFeeUpdated(uint24,uint24)";
+pub const MAX_SPLIT_VENUES_UPDATED_EVENT: &str = "MaxSplitVenuesUpdated(uint256,uint256)";
 pub const FALLBACK_SWAP_ROUTER_UPDATED_EVENT: &str = "FallbackSwapRouterUpdated(address,address)";
 pub const FALLBACK_QUOTER_UPDATED_EVENT: &str = "FallbackQuoterUpdated(address,address)";
 pub const PAIR_FEE_UPDATED_EVENT: &str = "PairFeeUpdated(address,address,uint24,uint24)";
@@ -123,6 +127,7 @@ pub const FUNCTIONS: &[&str] = &[
     SET_FALLBACK_FEE,
     SET_PAIR_FEE,
     SET_PAIR_FEES,
+    SET_MAX_SPLIT_VENUES,
     ADD_VENUE,
     REMOVE_VENUE,
     PAUSE,
@@ -135,6 +140,7 @@ pub const EVENTS: &[&str] = &[
     SWAPPED_EVENT,
     FRONTEND_FEE_CHARGED_EVENT,
     FALLBACK_FEE_UPDATED_EVENT,
+    MAX_SPLIT_VENUES_UPDATED_EVENT,
     FALLBACK_SWAP_ROUTER_UPDATED_EVENT,
     FALLBACK_QUOTER_UPDATED_EVENT,
     PAIR_FEE_UPDATED_EVENT,
@@ -359,6 +365,8 @@ mod tests {
             (PAUSED, "5c975abb"),
             (ADD_VENUE, "2522ed6b"),
             (SET_PAIR_FEES, "aca5c88c"),
+            (MAX_SPLIT_VENUES, "89ddc825"),
+            (SET_MAX_SPLIT_VENUES, "301b3551"),
             (RESCUE_TOKENS, "cea9d26f"),
         ];
         for (signature, expected) in cases {
@@ -398,6 +406,7 @@ mod tests {
         "_quoteVenueUnchecked(address,address,address,uint256)",
         "_quoteFillableUnchecked(address,address,address,uint256)",
         "initialize(address,address,address)",
+        "initializeV2()",
         "proxiableUUID()",
         "upgradeToAndCall(address,bytes)",
         "setAuthority(address)",
