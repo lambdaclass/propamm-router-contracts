@@ -2,6 +2,27 @@
 
 All notable changes to the TypeScript SDK (`propamm`) are documented here.
 
+## [1.13.1] - 2026-12-02
+
+### Fixed
+
+- **Raised the default swap gas limits (`GAS_LIMIT_BY_FUNCTION`).** The previous limits
+  predated the current 12-venue whitelist and Metric's adapter, and swaps sent
+  with them ran out of gas: every all-venue swap (`swapV1`,
+  `swapViaSelectedVenuesV1` and their `WithFee` twins) needs more than 700,000
+  gas, and a single-venue swap through Metric needs up to ~1.3M. New values:
+
+  | Function                                          |     Old |       New |
+  | ------------------------------------------------- | ------: | --------: |
+  | `swapV1`, `swapViaSelectedVenuesV1`               | 700,000 | 4,500,000 |
+  | `swapWithFeeV1`, `swapViaSelectedVenuesWithFeeV1` | 750,000 | 4,700,000 |
+  | `swapViaVenueV1`                                  | 500,000 | 2,100,000 |
+  | `swapViaVenueWithFeeV1`                           | 550,000 | 2,200,000 |
+
+  Only gas actually used is charged, but the sender's balance must now cover
+  the higher limit times the max fee per gas. Pass `SwapOptions.gasLimit` to
+  override per call; `gasLimitFor` reflects the new values.
+
 ## [1.13.0] - 2026-12-01
 
 ### Added
