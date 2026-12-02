@@ -50,7 +50,9 @@ library SplitPlanner {
         return a.fill > b.fill;
     }
 
-    /// @notice In-place insertion sort, descending by `betterThan`. N ≤ 12.
+    /// @notice In-place insertion sort, descending by `betterThan`. N is at most
+    /// the router's `maxSplitVenues` (20 by default, admin-settable), so the
+    /// quadratic worst case stays small.
     function sortByRateDesc(Candidate[] memory c) internal pure {
         for (uint256 i = 1; i < c.length; i++) {
             Candidate memory key = c[i];

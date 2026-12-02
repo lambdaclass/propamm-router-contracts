@@ -24,7 +24,7 @@ Role IDs are `uint64`. Two are inherited from OpenZeppelin: `ADMIN_ROLE = 0` (ca
 
 | Role | ID | Execution delay | Governs (selectors on the router) |
 |---|---|---|---|
-| `UPGRADER_ROLE` | 1 | `UPGRADE_DELAY` = **7 days** | `upgradeToAndCall`, `setFallbackSwapRouter`, `setFallbackQuoter`, `setFallbackFee`, `setPairFee`, `setPairFees`, `rescueTokens` |
+| `UPGRADER_ROLE` | 1 | `UPGRADE_DELAY` = **7 days** | `upgradeToAndCall`, `setFallbackSwapRouter`, `setFallbackQuoter`, `setFallbackFee`, `setPairFee`, `setPairFees`, `setMaxSplitVenues`, `rescueTokens` |
 | `GUARDIAN_ROLE` | 2 | **0 (instant)** | `pause` |
 | `RESUMER_ROLE` | 3 | `RESUME_DELAY` = **2 hours** | `unpause` |
 | `LISTING_ROLE` | 4 | `LISTING_DELAY` = **1 day** | `addVenue`, `removeVenue` |
@@ -35,9 +35,26 @@ Why the delays differ:
 - **Pausing is fail-safe** — halting swaps can't lose funds, so the guardian gets an instant circuit breaker.
 - **Unpausing is fail-open** — resuming should be deliberate, hence a short but non-zero delay, and a role distinct from the guardian's.
 - **Listing is operational and low blast-radius** — a bad venue just reverts and the Uniswap fallback engages, so 1 day suffices.
-- **Upgrades and fallback/fee/rescue config are the slow path** — 7 days makes every queued change publicly visible long before it takes effect.
+- **Upgrades and fallback/fee/split-cap/rescue config are the slow path** — 7 days makes every queued change publicly visible long before it takes effect.
 
 There is additionally a **target admin delay** on the router (`ADMIN_DELAY` = 7 days), set by `configureRouter`. It does not gate router calls; it gates *re-gating* — future `setTargetFunctionRole` / `setTargetAdminDelay` calls aimed at the router go through that delay too, so the policy itself cannot be silently rewired.
+
+The router's two initializers, `initialize` and `initializeV2`, are deliberately **not** `restricted` and have no mapping. OpenZeppelin's `Initializable` versioning gates them instead. `initializeV2` (the v1 → v2 migration, which sets `maxSplitVenues = 20`) runs only as the payload of an `upgradeToAndCall` that `UPGRADER_ROLE` already gates. A `restricted` check there would run against `initializeV2`'s own selector inside the upgrade's delegatecall and revert. It takes no arguments, and a fresh deploy's `initialize` already lands on version 2, so it can never run on a fresh proxy.
+
+### Managers configured before `setMaxSplitVenues` existed
+
+`configureRouter` is one-shot, so a manager that ran it before v2 (the live mainnet one) has **no mapping for `setMaxSplitVenues`**. An unmapped selector falls back to `ADMIN_ROLE`, so the `UPGRADER_ROLE` holder cannot even schedule it. To bring such a manager in line with the codified policy, an `ADMIN_ROLE` holder schedules and then executes, on the manager itself:
+
+```bash
+SEL=$(cast sig "setMaxSplitVenues(uint256)")
+WIRE=$(cast calldata "setTargetFunctionRole(address,bytes4[],uint64)" $ROUTER_PROXY "[$SEL]" 1)
+cast send $ACCESS_MANAGER "schedule(address,bytes,uint48)" $ACCESS_MANAGER $WIRE 0 --private-key $ADMIN_KEY
+# ... ≥ max(admin's execution delay, router's ADMIN_DELAY = 7 days) later:
+cast send $ACCESS_MANAGER "execute(address,bytes)" $ACCESS_MANAGER $WIRE --private-key $ADMIN_KEY
+cast call $ACCESS_MANAGER "getTargetFunctionRole(address,bytes4)(uint64)" $ROUTER_PROXY $SEL   # 1
+```
+
+The wiring can be scheduled alongside the upgrade: mapping a selector the live implementation does not have yet is harmless.
 
 ## How to call each function
 
@@ -114,7 +131,7 @@ cast send $ACCESS_MANAGER "execute(address,bytes)" $ROUTER_PROXY $DATA \
   --private-key $LISTER_KEY
 ```
 
-#### Fallback / fee config and `rescueTokens`
+#### Fallback / fee config, the split venue cap, and `rescueTokens`
 
 Same pattern from the `UPGRADER_ROLE` holder, with the 7-day delay. E.g. retuning the global fallback fee:
 
@@ -127,15 +144,18 @@ cast send $ACCESS_MANAGER "execute(address,bytes)" $ROUTER_PROXY $DATA \
   --private-key $UPGRADER_KEY
 ```
 
+Raising the split venue cap is the same flow with `DATA=$(cast calldata "setMaxSplitVenues(uint256)" 25)`. `0` is accepted and switches the split off while any venue is listed (see the README); on a manager configured before v2, map the selector first (see [above](#managers-configured-before-setmaxsplitvenues-existed)).
+
 #### UUPS upgrades
 
 `_authorizeUpgrade` is `restricted` and the `upgradeToAndCall` selector maps to `UPGRADER_ROLE`, so upgrades can no longer happen in a single transaction. Two scripts wrap the flow:
 
-1. **Schedule** with [`scripts/Upgrade.s.sol`](../scripts/Upgrade.s.sol) (broadcast by the `UPGRADER_ROLE` holder). It deploys the new implementation, runs the OpenZeppelin upgrade-safety validations, and schedules `upgradeToAndCall(newImpl, "")` on the manager. It logs the `operationId`, the ready-at timestamp, and the exact `EXEC_TARGET` / `EXEC_DATA` for step 2.
+1. **Schedule** with [`scripts/Upgrade.s.sol`](../scripts/Upgrade.s.sol) (broadcast by the `UPGRADER_ROLE` holder). It deploys the new implementation, runs the OpenZeppelin upgrade-safety validations, and schedules `upgradeToAndCall(newImpl, UPGRADE_CALLDATA)` on the manager (`UPGRADE_CALLDATA` defaults to empty; the v1 → v2 upgrade must set it to `initializeV2()`). It logs the `operationId`, the ready-at timestamp, and the exact `EXEC_TARGET` / `EXEC_DATA` for step 2.
 
    ```bash
    ACCESS_MANAGER=0x... ROUTER_PROXY=0x... ROUTER_IMPL_NAME="PropAMMRouterV2.sol" \
    ROUTER_IMPL_REFERENCE="PropAMMRouter.sol" \
+   UPGRADE_CALLDATA=$(cast calldata "initializeV2()") \
    forge script scripts/Upgrade.s.sol --rpc-url $RPC --broadcast --private-key $UPGRADER_KEY
    ```
 
@@ -174,6 +194,7 @@ The manager is its own target: role and policy management go through `ADMIN_ROLE
 | Resume swaps | `RESUMER_ROLE` | schedule on manager → wait 2 h → execute |
 | Add/remove a venue | `LISTING_ROLE` | schedule → wait 1 day → execute |
 | Change fallback router/quoter/fees, per-pair fees | `UPGRADER_ROLE` | schedule → wait 7 days → execute |
+| Change the split venue cap (`setMaxSplitVenues`) | `UPGRADER_ROLE` (`ADMIN_ROLE` until mapped on a pre-v2 manager) | schedule → wait 7 days → execute |
 | Rescue stuck tokens | `UPGRADER_ROLE` | schedule → wait 7 days → execute |
 | Upgrade the implementation | `UPGRADER_ROLE` | `Upgrade.s.sol` → wait 7 days → `Execute.s.sol` (same account) |
 | Cancel a pending operation | the scheduler or `ADMIN_ROLE` | `manager.cancel(caller, target, data)` |
