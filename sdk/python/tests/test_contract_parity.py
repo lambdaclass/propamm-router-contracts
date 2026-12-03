@@ -33,9 +33,27 @@ def test_vendored_abi_matches_forge_inspect():
     )
     if result.returncode != 0:
         pytest.skip(f"forge inspect failed: {result.stderr.strip()}")
-    assert abi.ROUTER_ABI == json.loads(result.stdout), (
+    contract_abi = [
+        entry for entry in json.loads(result.stdout) if not _is_initializer(entry)
+    ]
+    assert abi.ROUTER_ABI == contract_abi, (
         "vendored propamm_router_abi.json is stale — regenerate with "
-        "`forge inspect PropAMMRouter abi --json`"
+        "`forge inspect PropAMMRouter abi --json`, dropping the initializers"
+    )
+
+
+def test_vendored_abi_has_no_initializers():
+    assert not [entry["name"] for entry in abi.ROUTER_ABI if _is_initializer(entry)]
+
+
+# `initialize` and the upgrade migrations (`initializeV3`, ...) only run as part
+# of a deploy or upgrade, so the SDK never ships them.
+_INITIALIZER = re.compile(r"initialize(V\d+)?")
+
+
+def _is_initializer(entry: dict) -> bool:
+    return entry.get("type") == "function" and bool(
+        _INITIALIZER.fullmatch(entry.get("name", ""))
     )
 
 

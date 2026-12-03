@@ -270,36 +270,6 @@
   },
   {
     "type": "function",
-    "name": "initialize",
-    "inputs": [
-      {
-        "name": "fallbackSwapRouter_",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "fallbackQuoter_",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "authority_",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "initializeV2",
-    "inputs": [],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
     "name": "isConsumingScheduledOp",
     "inputs": [],
     "outputs": [

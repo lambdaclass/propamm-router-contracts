@@ -26,11 +26,12 @@ import {RouterAccessManager} from "../src/RouterAccessManager.sol";
 ///                          new impl declares its predecessor via an
 ///                          oz-upgrades-from annotation.
 ///   UPGRADE_CALLDATA       call to run on the proxy as part of the upgrade
-///                          (0x-prefixed hex). Default: empty. The v1 -> v2
-///                          upgrade MUST pass `$(cast calldata "initializeV2()")`
+///                          (0x-prefixed hex). Default: empty. Upgrading the
+///                          live proxy (Initializable version 2) to the split
+///                          release MUST pass `$(cast calldata "initializeV3()")`
 ///                          so the proxy is migrated in the same transaction;
-///                          upgrades of a proxy already at v2 leave it empty
-///                          (`initializeV2` reverts there).
+///                          upgrades of a proxy already at version 3 leave it
+///                          empty (`initializeV3` reverts there).
 contract Upgrade is Script {
     function run() public {
         address managerAddr = vm.envAddress("ACCESS_MANAGER");

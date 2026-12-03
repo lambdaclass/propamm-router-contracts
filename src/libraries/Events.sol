@@ -6,7 +6,7 @@ pragma solidity ^0.8.35;
 /// @param newFee The new `fallbackFee`.
 event FallbackFeeUpdated(uint24 oldFee, uint24 newFee);
 /// @notice Emitted when `maxSplitVenues` changes: by an authorized account via
-/// `setMaxSplitVenues`, or when `initialize` / `initializeV2` set the default.
+/// `setMaxSplitVenues`, or when `initialize` / `initializeV3` set the default.
 /// @param oldMax The previous `maxSplitVenues` (0 before it was first set).
 /// @param newMax The new `maxSplitVenues`.
 event MaxSplitVenuesUpdated(uint256 oldMax, uint256 newMax);
