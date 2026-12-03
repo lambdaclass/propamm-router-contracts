@@ -1,11 +1,13 @@
 """Router ABI, loaded from the contract's own compiled artifact.
 
-``propamm_router_abi.json`` is ``forge inspect PropAMMRouter abi`` verbatim, so
-web3.py handles the encoding/decoding for us — calldata, return values, and
-events. The one thing it doesn't do is name a custom error: a reverted call
-surfaces only the raw 4-byte selector (web3 never maps it back to a signature,
-in any path). :func:`name_error` covers that, decoding the selector against the
-ABI's error entries — built on ``web3.utils`` helpers plus ``eth-abi``.
+``propamm_router_abi.json`` is ``forge inspect PropAMMRouter abi`` minus the
+proxy initializers (``initialize``, ``initializeV<n>``): they run only as part of
+a deploy or upgrade, never through the SDK. web3.py handles the encoding/decoding
+for us — calldata, return values, and events. The one thing it doesn't do is
+name a custom error: a reverted call surfaces only the raw 4-byte selector (web3
+never maps it back to a signature, in any path). :func:`name_error` covers that,
+decoding the selector against the ABI's error entries — built on ``web3.utils``
+helpers plus ``eth-abi``.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from web3.utils import (
     get_abi_input_types,
 )
 
-#: The router's full ABI (the compiled contract's own ABI).
+#: The router's ABI (the compiled contract's own ABI, without the initializers).
 ROUTER_ABI = json.loads((files(__package__) / "propamm_router_abi.json").read_text())
 
 #: Minimal ERC-20 ABI for router approvals (not part of the router's ABI).

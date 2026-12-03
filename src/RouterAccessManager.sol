@@ -109,7 +109,7 @@ contract RouterAccessManager is AccessManager {
         routerConfigured = true;
 
         // UPGRADER_ROLE: upgrades + fallback config (incl. per-pair fees) + the
-        // split venue cap + rescue. `initializeV2` is deliberately left unmapped:
+        // split venue cap + rescue. `initializeV3` is deliberately left unmapped:
         // it is not `restricted` (see its NatSpec) and runs only as the
         // `upgradeToAndCall` payload, which this role already gates.
         _setTargetFunctionRole(router, UUPSUpgradeable.upgradeToAndCall.selector, UPGRADER_ROLE);

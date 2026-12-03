@@ -39,7 +39,7 @@ Why the delays differ:
 
 There is additionally a **target admin delay** on the router (`ADMIN_DELAY` = 7 days), set by `configureRouter`. It does not gate router calls; it gates *re-gating* — future `setTargetFunctionRole` / `setTargetAdminDelay` calls aimed at the router go through that delay too, so the policy itself cannot be silently rewired.
 
-The router's two initializers, `initialize` and `initializeV2`, are deliberately **not** `restricted` and have no mapping. OpenZeppelin's `Initializable` versioning gates them instead. `initializeV2` (the v1 → v2 migration, which sets `maxSplitVenues = 20`) runs only as the payload of an `upgradeToAndCall` that `UPGRADER_ROLE` already gates. A `restricted` check there would run against `initializeV2`'s own selector inside the upgrade's delegatecall and revert. It takes no arguments, and a fresh deploy's `initialize` already lands on version 2, so it can never run on a fresh proxy.
+The router's two initializers, `initialize` and `initializeV3`, are deliberately **not** `restricted` and have no mapping. OpenZeppelin's `Initializable` versioning gates them instead. `initializeV3` (the migration of the live proxy, which sets `maxSplitVenues = 20`; `reinitializer(3)` because that proxy is already at version 2) runs only as the payload of an `upgradeToAndCall` that `UPGRADER_ROLE` already gates. A `restricted` check there would run against `initializeV3`'s own selector inside the upgrade's delegatecall and revert. It takes no arguments, and a fresh deploy's `initialize` already lands on version 3, so it can never run on a fresh proxy.
 
 ### Managers configured before `setMaxSplitVenues` existed
 
@@ -150,12 +150,12 @@ Raising the split venue cap is the same flow with `DATA=$(cast calldata "setMaxS
 
 `_authorizeUpgrade` is `restricted` and the `upgradeToAndCall` selector maps to `UPGRADER_ROLE`, so upgrades can no longer happen in a single transaction. Two scripts wrap the flow:
 
-1. **Schedule** with [`scripts/Upgrade.s.sol`](../scripts/Upgrade.s.sol) (broadcast by the `UPGRADER_ROLE` holder). It deploys the new implementation, runs the OpenZeppelin upgrade-safety validations, and schedules `upgradeToAndCall(newImpl, UPGRADE_CALLDATA)` on the manager (`UPGRADE_CALLDATA` defaults to empty; the v1 → v2 upgrade must set it to `initializeV2()`). It logs the `operationId`, the ready-at timestamp, and the exact `EXEC_TARGET` / `EXEC_DATA` for step 2.
+1. **Schedule** with [`scripts/Upgrade.s.sol`](../scripts/Upgrade.s.sol) (broadcast by the `UPGRADER_ROLE` holder). It deploys the new implementation, runs the OpenZeppelin upgrade-safety validations, and schedules `upgradeToAndCall(newImpl, UPGRADE_CALLDATA)` on the manager (`UPGRADE_CALLDATA` defaults to empty; the upgrade of the live proxy to the split release must set it to `initializeV3()`). It logs the `operationId`, the ready-at timestamp, and the exact `EXEC_TARGET` / `EXEC_DATA` for step 2.
 
    ```bash
    ACCESS_MANAGER=0x... ROUTER_PROXY=0x... ROUTER_IMPL_NAME="PropAMMRouterV2.sol" \
    ROUTER_IMPL_REFERENCE="PropAMMRouter.sol" \
-   UPGRADE_CALLDATA=$(cast calldata "initializeV2()") \
+   UPGRADE_CALLDATA=$(cast calldata "initializeV3()") \
    forge script scripts/Upgrade.s.sol --rpc-url $RPC --broadcast --private-key $UPGRADER_KEY
    ```
 

@@ -73,32 +73,32 @@ contract PropAMMRouterSplitTest is Test {
         assertEq(router.maxSplitVenues(), 20);
     }
 
-    /// @dev `initialize` lands a fresh proxy on `Initializable` version 2 and
+    /// @dev `initialize` lands a fresh proxy on `Initializable` version 3 and
     /// announces the default cap through the same event the setter uses.
-    function test_initialize_landsOnVersionTwoAndEmitsCap() public {
+    function test_initialize_landsOnVersionThreeAndEmitsCap() public {
         PropAMMRouter impl = new PropAMMRouter();
         bytes memory initData =
             abi.encodeCall(PropAMMRouter.initialize, (address(uni), address(quoter), address(manager)));
         vm.expectEmit(true, true, true, true);
         emit MaxSplitVenuesUpdated(0, 20);
         vm.expectEmit(true, true, true, true);
-        emit Initializable.Initialized(2);
+        emit Initializable.Initialized(3);
         address proxy = address(new ERC1967Proxy(address(impl), initData));
-        assertEq(uint64(uint256(vm.load(proxy, INITIALIZABLE_SLOT))), 2);
+        assertEq(uint64(uint256(vm.load(proxy, INITIALIZABLE_SLOT))), 3);
     }
 
-    /// @dev On a fresh deploy `initializeV2` is dead for EVERY caller,
-    /// including the authority's admin: the proxy is already at version 2, so
+    /// @dev On a fresh deploy `initializeV3` is dead for EVERY caller,
+    /// including the authority's admin: the proxy is already at version 3, so
     /// it can never reset a cap governance has since changed.
-    function test_initializeV2_revertsOnFreshProxy() public {
+    function test_initializeV3_revertsOnFreshProxy() public {
         router.setMaxSplitVenues(3);
 
         vm.prank(user);
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        router.initializeV2();
+        router.initializeV3();
 
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        router.initializeV2();
+        router.initializeV3();
 
         assertEq(router.maxSplitVenues(), 3);
     }
@@ -115,7 +115,7 @@ contract PropAMMRouterSplitTest is Test {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         impl.initialize(address(uni), address(quoter), address(manager));
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        impl.initializeV2();
+        impl.initializeV3();
         assertEq(impl.maxSplitVenues(), 0);
     }
 

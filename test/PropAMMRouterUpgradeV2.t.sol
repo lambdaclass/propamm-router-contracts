@@ -14,12 +14,13 @@ import {MaxSplitVenuesUpdated} from "../src/libraries/Events.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 import {MockSwapRouter02} from "./mocks/MockSwapRouter02.sol";
 import {MockQuoterV2} from "./mocks/MockQuoterV2.sol";
-import {PropAMMRouterV1Stub, RestrictedInitializeV2Stub} from "./mocks/PropAMMRouterV1Stub.sol";
+import {PropAMMRouterV1Stub, RestrictedInitializeV3Stub, ReinitializerTwoStub} from "./mocks/PropAMMRouterV1Stub.sol";
 import {RouterAccessManagerV1} from "./mocks/RouterAccessManagerV1.sol";
 
-/// @notice Rehearses the mainnet upgrade: a proxy initialized by the v1
-/// implementation (`Initializable` version 1, no `maxSplitVenues`), with 12
-/// venues listed, governed by an access manager whose one-shot
+/// @notice Rehearses the mainnet upgrade: a proxy running the v1
+/// implementation at `Initializable` version 2, like the live one (initialized
+/// at version 1, then moved to 2 by an earlier upgrade), with no
+/// `maxSplitVenues` and 12 venues listed, governed by an access manager whose one-shot
 /// `configureRouter` already ran with the v1 selector set — so `UPGRADER_ROLE`
 /// has `upgradeToAndCall` but not `setMaxSplitVenues`. Roles mirror production:
 /// the upgrader is a separate account holding `UPGRADER_ROLE` with the 7-day
@@ -77,6 +78,9 @@ contract PropAMMRouterUpgradeV2Test is Test {
         manager.renounceRole(manager.ADMIN_ROLE(), bootstrap);
         vm.stopPrank();
 
+        // The live proxy is at version 2, not 1 (see the stub).
+        PropAMMRouterV1Stub(proxy).reinitializeV2();
+
         _listVenues(0, LIVE_VENUES);
 
         router = PropAMMRouter(payable(proxy));
@@ -87,8 +91,8 @@ contract PropAMMRouterUpgradeV2Test is Test {
     // Helpers //
     //---------//
 
-    function _initializeV2Payload() internal pure returns (bytes memory) {
-        return abi.encodeCall(PropAMMRouter.initializeV2, ());
+    function _initializeV3Payload() internal pure returns (bytes memory) {
+        return abi.encodeCall(PropAMMRouter.initializeV3, ());
     }
 
     function _upgradeCall(address impl, bytes memory payload) internal pure returns (bytes memory) {
@@ -157,14 +161,14 @@ contract PropAMMRouterUpgradeV2Test is Test {
     // The v1 starting point   //
     //-------------------------//
 
-    function test_rehearsal_startsFromAV1Proxy() public view {
-        assertEq(_version(), 1);
+    function test_rehearsal_startsFromTheLiveProxyState() public view {
+        assertEq(_version(), 2);
         assertEq(vm.load(proxy, MAX_SPLIT_VENUES_SLOT), bytes32(0));
         assertEq(PropAMMRouterV1Stub(proxy).whitelistedVenueCount(), LIVE_VENUES);
         assertEq(manager.getTargetFunctionRole(proxy, UUPSUpgradeable.upgradeToAndCall.selector), 1);
         // The selectors the v2 upgrade introduces are unmapped (=> ADMIN_ROLE).
         assertEq(manager.getTargetFunctionRole(proxy, PropAMMRouter.setMaxSplitVenues.selector), 0);
-        assertEq(manager.getTargetFunctionRole(proxy, PropAMMRouter.initializeV2.selector), 0);
+        assertEq(manager.getTargetFunctionRole(proxy, PropAMMRouter.initializeV3.selector), 0);
         (bool isAdmin,) = manager.hasRole(manager.ADMIN_ROLE(), upgrader);
         assertFalse(isAdmin);
     }
@@ -175,13 +179,13 @@ contract PropAMMRouterUpgradeV2Test is Test {
 
     /// @dev The runbook path: Safe schedules on the manager, then executes.
     function test_rehearsal_upgradeViaManagerExecute() public {
-        bytes memory data = _upgradeCall(newImpl, _initializeV2Payload());
+        bytes memory data = _upgradeCall(newImpl, _initializeV3Payload());
         _scheduleAndWait(upgrader, proxy, data);
 
         vm.expectEmit(true, true, true, true, proxy);
         emit MaxSplitVenuesUpdated(0, 20);
         vm.expectEmit(true, true, true, true, proxy);
-        emit Initializable.Initialized(2);
+        emit Initializable.Initialized(3);
         vm.prank(upgrader);
         manager.execute(proxy, data);
 
@@ -190,9 +194,9 @@ contract PropAMMRouterUpgradeV2Test is Test {
 
     /// @dev README's alternative: after scheduling, the upgrader calls the
     /// proxy directly and `restricted` consumes the schedule. Here the nested
-    /// `initializeV2` sees the UPGRADER, not the manager, as `msg.sender`.
+    /// `initializeV3` sees the UPGRADER, not the manager, as `msg.sender`.
     function test_rehearsal_upgradeDirectAfterSchedule() public {
-        bytes memory payload = _initializeV2Payload();
+        bytes memory payload = _initializeV3Payload();
         _scheduleAndWait(upgrader, proxy, _upgradeCall(newImpl, payload));
 
         vm.prank(upgrader);
@@ -202,7 +206,7 @@ contract PropAMMRouterUpgradeV2Test is Test {
     }
 
     function test_rehearsal_upgradeNeedsTheDelay() public {
-        bytes memory data = _upgradeCall(newImpl, _initializeV2Payload());
+        bytes memory data = _upgradeCall(newImpl, _initializeV3Payload());
         vm.prank(upgrader);
         (bytes32 id,) = manager.schedule(proxy, data, 0);
         vm.warp(vm.getBlockTimestamp() + 7 days - 1);
@@ -212,7 +216,7 @@ contract PropAMMRouterUpgradeV2Test is Test {
     }
 
     function test_rehearsal_onlyUpgraderCanUpgrade() public {
-        bytes memory data = _upgradeCall(newImpl, _initializeV2Payload());
+        bytes memory data = _upgradeCall(newImpl, _initializeV3Payload());
         address[3] memory others = [attacker, lister, gov];
         for (uint256 i = 0; i < others.length; i++) {
             vm.prank(others[i]);
@@ -229,9 +233,9 @@ contract PropAMMRouterUpgradeV2Test is Test {
     }
 
     function _assertMigrated() internal {
-        // Code and initializer version moved; the v2 cap is in place.
+        // Code and initializer version moved; the cap is in place.
         assertEq(address(uint160(uint256(vm.load(proxy, IMPLEMENTATION_SLOT)))), newImpl);
-        assertEq(_version(), 2);
+        assertEq(_version(), 3);
         assertEq(router.maxSplitVenues(), 20);
 
         // Every v1 value survived the layout change.
@@ -266,30 +270,30 @@ contract PropAMMRouterUpgradeV2Test is Test {
     // No re-run, no hijack               //
     //------------------------------------//
 
-    function test_rehearsal_initializeV2CannotBeRerun() public {
-        _upgradeViaManager(newImpl, _initializeV2Payload());
+    function test_rehearsal_initializeV3CannotBeRerun() public {
+        _upgradeViaManager(newImpl, _initializeV3Payload());
 
         address[4] memory callers = [attacker, upgrader, gov, address(manager)];
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(Initializable.InvalidInitialization.selector);
-            router.initializeV2();
+            router.initializeV3();
         }
 
         // Nor can a second upgrade replay it as its payload.
         address otherImpl = address(new PropAMMRouter());
-        bytes memory data = _upgradeCall(otherImpl, _initializeV2Payload());
+        bytes memory data = _upgradeCall(otherImpl, _initializeV3Payload());
         _scheduleAndWait(upgrader, proxy, data);
         vm.prank(upgrader);
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         manager.execute(proxy, data);
 
-        assertEq(_version(), 2);
+        assertEq(_version(), 3);
         assertEq(router.maxSplitVenues(), 20);
     }
 
     function test_rehearsal_initializeCannotBeRerunAfterUpgrade() public {
-        _upgradeViaManager(newImpl, _initializeV2Payload());
+        _upgradeViaManager(newImpl, _initializeV3Payload());
 
         vm.prank(attacker);
         vm.expectRevert(Initializable.InvalidInitialization.selector);
@@ -298,13 +302,13 @@ contract PropAMMRouterUpgradeV2Test is Test {
     }
 
     /// @dev Operator error: the upgrade goes through with EMPTY data, leaving
-    /// the proxy at version 1 on the new code. `initialize` must stay closed
-    /// (it is `reinitializer(2)`, which alone would admit version 1), and the
+    /// the proxy at version 2 on the new code. `initialize` must stay closed
+    /// (it is `reinitializer(3)`, which alone would admit version 2), and the
     /// only thing an outsider can do is what the payload should have done.
     function test_rehearsal_upgradeWithoutPayload_leavesNothingToHijack() public {
         _upgradeViaManager(newImpl, "");
 
-        assertEq(_version(), 1);
+        assertEq(_version(), 2);
         assertEq(router.maxSplitVenues(), 0);
         assertFalse(router.isSplitAvailable());
         _expectSplitReverts(abi.encodeWithSelector(TooManyVenues.selector, LIVE_VENUES));
@@ -316,23 +320,23 @@ contract PropAMMRouterUpgradeV2Test is Test {
         assertEq(router.authority(), address(manager));
         assertEq(router.fallbackSwapRouter(), address(uni));
 
-        // `initializeV2` takes no input: anyone may finish the migration, but
+        // `initializeV3` takes no input: anyone may finish the migration, but
         // only to the default, and only once.
         vm.prank(attacker);
-        router.initializeV2();
+        router.initializeV3();
         assertEq(router.maxSplitVenues(), 20);
-        assertEq(_version(), 2);
+        assertEq(_version(), 3);
         vm.prank(attacker);
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        router.initializeV2();
+        router.initializeV3();
     }
 
-    /// @dev Negative control for leaving `initializeV2` un-`restricted`: with a
-    /// `restricted` v2 initializer, the upgrade reverts on BOTH paths, because
-    /// the nested check runs against the initializer's own selector.
+    /// @dev Negative control for leaving `initializeV3` un-`restricted`: with a
+    /// `restricted` migration, the upgrade reverts on BOTH paths, because the
+    /// nested check runs against the initializer's own selector.
     function test_rehearsal_restrictedInitializerWouldBrickTheUpgrade() public {
-        address restrictedImpl = address(new RestrictedInitializeV2Stub());
-        bytes memory payload = abi.encodeCall(RestrictedInitializeV2Stub.initializeV2, ());
+        address restrictedImpl = address(new RestrictedInitializeV3Stub());
+        bytes memory payload = abi.encodeCall(RestrictedInitializeV3Stub.initializeV3, ());
         bytes memory data = _upgradeCall(restrictedImpl, payload);
 
         // Via execute: the manager's execution context covers only
@@ -347,7 +351,43 @@ contract PropAMMRouterUpgradeV2Test is Test {
         vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, upgrader));
         router.upgradeToAndCall(restrictedImpl, payload);
 
-        assertEq(_version(), 1);
+        assertEq(_version(), 2);
+    }
+
+    /// @dev Regression: the live proxy is already at version 2, so a migration
+    /// under `reinitializer(2)` (the first draft's `initializeV2`) reverts, and
+    /// takes the whole upgrade down with it, after the full 7-day wait.
+    function test_rehearsal_reinitializerTwoPayloadRevertsOnTheLiveProxy() public {
+        address v2Impl = address(new ReinitializerTwoStub());
+        bytes memory data = _upgradeCall(v2Impl, abi.encodeCall(ReinitializerTwoStub.initializeV2, ()));
+        _scheduleAndWait(upgrader, proxy, data);
+        vm.prank(upgrader);
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        manager.execute(proxy, data);
+        assertEq(_version(), 2);
+    }
+
+    /// @dev `reinitializer(3)` also admits a proxy still at version 1, so the
+    /// same payload migrates a proxy that never had the version-2 upgrade.
+    function test_rehearsal_migratesAVersionOneProxyToo() public {
+        PropAMMRouterV1Stub v1Impl = new PropAMMRouterV1Stub();
+        address fresh = address(
+            new ERC1967Proxy(
+                address(v1Impl),
+                abi.encodeCall(PropAMMRouterV1Stub.initialize, (address(uni), address(quoter), address(manager)))
+            )
+        );
+        assertEq(uint64(uint256(vm.load(fresh, INITIALIZABLE_SLOT))), 1);
+
+        // This manager's `configureRouter` already ran for `proxy`, so `fresh`
+        // is unmapped: `upgradeToAndCall` falls back to ADMIN_ROLE (gov).
+        bytes memory data = _upgradeCall(newImpl, _initializeV3Payload());
+        _scheduleAndWait(gov, fresh, data);
+        vm.prank(gov);
+        manager.execute(fresh, data);
+
+        assertEq(uint64(uint256(vm.load(fresh, INITIALIZABLE_SLOT))), 3);
+        assertEq(PropAMMRouter(payable(fresh)).maxSplitVenues(), 20);
     }
 
     //-----------------------------------------------//
@@ -360,7 +400,7 @@ contract PropAMMRouterUpgradeV2Test is Test {
     /// longer of its own execution delay and the router's target admin delay
     /// (both 7 days). Only then does the upgrader's usual 7-day flow work.
     function test_rehearsal_mapSetMaxSplitVenuesOnLiveManager() public {
-        _upgradeViaManager(newImpl, _initializeV2Payload());
+        _upgradeViaManager(newImpl, _initializeV3Payload());
 
         bytes memory setCap = abi.encodeCall(PropAMMRouter.setMaxSplitVenues, (25));
         vm.prank(upgrader);

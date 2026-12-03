@@ -121,11 +121,12 @@ Method: cancel(address caller, address target, bytes data)
 
 Same two-step flow. The calldata is `upgradeToAndCall(newImpl, payload)`, on
 UPGRADER, 7-day delay. `payload` is the new implementation's reinitializer call,
-or empty if it has none. **The v1 → v2 upgrade must carry
-`payload = initializeV2()`** (`cast calldata "initializeV2()"`, i.e. `0x5cd8a76b`),
-which sets `maxSplitVenues = 20` in the same transaction. Without it the proxy
-reads `maxSplitVenues = 0` and every split reverts while any venue is listed.
-See [`upgrade-runbook.md`](./upgrade-runbook.md).
+or empty if it has none. **The upgrade of the live proxy to the split release
+must carry `payload = initializeV3()`** (`cast calldata "initializeV3()"`, i.e.
+`0x38e454b1`), which sets `maxSplitVenues = 20` in the same transaction. Without
+it the proxy reads `maxSplitVenues = 0` and every split reverts while any venue
+is listed. It is `reinitializer(3)` because the live proxy is already at
+`Initializable` version 2; a `reinitializer(2)` payload would revert the upgrade.
 
 `scripts/Upgrade.s.sol` broadcasts from an EOA, so it cannot drive the Safe. Use
 it only to deploy and validate the new implementation and to print `newImpl` and

@@ -63,7 +63,7 @@ contract RouterAccessManagerTest is Test {
         assertEq(manager.getTargetFunctionRole(proxy, PropAMMRouter.addVenue.selector), manager.LISTING_ROLE());
         assertEq(manager.getTargetFunctionRole(proxy, PropAMMRouter.removeVenue.selector), manager.LISTING_ROLE());
         // Not `restricted`, so deliberately left unmapped (=> ADMIN_ROLE).
-        assertEq(manager.getTargetFunctionRole(proxy, PropAMMRouter.initializeV2.selector), manager.ADMIN_ROLE());
+        assertEq(manager.getTargetFunctionRole(proxy, PropAMMRouter.initializeV3.selector), manager.ADMIN_ROLE());
     }
 
     function test_setMaxSplitVenues_upgraderAfterSevenDays() public {
@@ -116,10 +116,10 @@ contract RouterAccessManagerTest is Test {
         assertEq(router.maxSplitVenues(), 20);
     }
 
-    /// @dev On a fresh deploy the router is already at version 2, so
-    /// `initializeV2` is dead for everyone — it cannot undo a cap the upgrader
+    /// @dev On a fresh deploy the router is already at version 3, so
+    /// `initializeV3` is dead for everyone — it cannot undo a cap the upgrader
     /// set — and a later upgrade cannot carry it as a payload either.
-    function test_initializeV2_deadOnFreshDeploy() public {
+    function test_initializeV3_deadOnFreshDeploy() public {
         bytes memory setCap = abi.encodeCall(PropAMMRouter.setMaxSplitVenues, (3));
         vm.prank(upgrader);
         manager.schedule(proxy, setCap, 0);
@@ -131,13 +131,13 @@ contract RouterAccessManagerTest is Test {
         for (uint256 i = 0; i < callers.length; i++) {
             vm.prank(callers[i]);
             vm.expectRevert(Initializable.InvalidInitialization.selector);
-            router.initializeV2();
+            router.initializeV3();
         }
         assertEq(router.maxSplitVenues(), 3);
 
         address nextImpl = address(new PropAMMRouter());
         bytes memory upgrade = abi.encodeCall(
-            UUPSUpgradeable.upgradeToAndCall, (nextImpl, abi.encodeCall(PropAMMRouter.initializeV2, ()))
+            UUPSUpgradeable.upgradeToAndCall, (nextImpl, abi.encodeCall(PropAMMRouter.initializeV3, ()))
         );
         vm.prank(upgrader);
         manager.schedule(proxy, upgrade, 0);
@@ -146,7 +146,7 @@ contract RouterAccessManagerTest is Test {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         manager.execute(proxy, upgrade);
 
-        // A plain upgrade (empty payload) is the v2 -> v2 path.
+        // A plain upgrade (empty payload) is the version-3 -> version-3 path.
         bytes memory plain = abi.encodeCall(UUPSUpgradeable.upgradeToAndCall, (nextImpl, ""));
         vm.prank(upgrader);
         manager.schedule(proxy, plain, 0);

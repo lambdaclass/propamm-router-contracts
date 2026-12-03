@@ -406,7 +406,7 @@ mod tests {
         "_quoteVenueUnchecked(address,address,address,uint256)",
         "_quoteFillableUnchecked(address,address,address,uint256)",
         "initialize(address,address,address)",
-        "initializeV2()",
+        "initializeV3()",
         "proxiableUUID()",
         "upgradeToAndCall(address,bytes)",
         "setAuthority(address)",

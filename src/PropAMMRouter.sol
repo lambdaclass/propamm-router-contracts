@@ -71,14 +71,14 @@ contract PropAMMRouter is
     /// `EnumerableSet` ordering shifts on removal and a truncated probe set would
     /// be nondeterministic. Check `isSplitAvailable()` before listing a venue.
     /// Set to `DEFAULT_MAX_SPLIT_VENUES` (20) by `initialize` on a fresh deploy
-    /// and by `initializeV2` on a proxy upgraded from v1; settable
-    /// (access-controlled) via `setMaxSplitVenues`.
+    /// and by `initializeV3` on a proxy upgraded from the pre-split
+    /// implementation; settable (access-controlled) via `setMaxSplitVenues`.
     /// @dev Replaces the former `MAX_SPLIT_VENUES = 12` constant. Declared after
-    /// `_whitelistedVenues` so the layout stays strictly append-only: a v1 proxy
-    /// reads this slot as 0 until `initializeV2` runs.
+    /// `_whitelistedVenues` so the layout stays strictly append-only: an upgraded
+    /// proxy reads this slot as 0 until `initializeV3` runs.
     uint256 public maxSplitVenues;
 
-    /// @dev Value `initialize` / `initializeV2` give `maxSplitVenues`.
+    /// @dev Value `initialize` / `initializeV3` give `maxSplitVenues`.
     uint256 private constant DEFAULT_MAX_SPLIT_VENUES = 20;
 
     //------------//
@@ -91,11 +91,12 @@ contract PropAMMRouter is
     }
 
     /// @dev Admits only a never-initialized proxy. Paired with `initialize`'s
-    /// `reinitializer(2)`, which on its own would also accept a v1 proxy (version
-    /// 1 < 2): a v1 proxy upgraded onto this implementation without running
-    /// `initializeV2` would then let anyone re-run `initialize` with their own
-    /// authority. Must be listed BEFORE `reinitializer(2)`, which has already
-    /// bumped the version to 2 by the time the function body runs.
+    /// `reinitializer(3)`, which on its own would also accept an initialized
+    /// proxy below version 3 (the live mainnet proxy is at version 2): a proxy
+    /// upgraded onto this implementation without running `initializeV3` would
+    /// then let anyone re-run `initialize` with their own authority. Must be
+    /// listed BEFORE `reinitializer(3)`, which has already bumped the version to
+    /// 3 by the time the function body runs.
     modifier onlyUninitialized() {
         require(_getInitializedVersion() == 0, InvalidInitialization());
         _;
@@ -103,11 +104,11 @@ contract PropAMMRouter is
 
     /// @notice Initializes the router, pinning the fallback venue address
     /// and the `AccessManager` authority that governs administrative actions.
-    /// @dev Fresh deploys only (`onlyUninitialized`). Uses `reinitializer(2)`
-    /// rather than `initializer` so a fresh proxy lands directly on version 2 —
-    /// the version `initializeV2` brings an upgraded v1 proxy to — which leaves
-    /// `initializeV2` permanently uncallable on it. Seeds every v2 default
-    /// itself, including `maxSplitVenues`.
+    /// @dev Fresh deploys only (`onlyUninitialized`). Uses `reinitializer(3)`
+    /// rather than `initializer` so a fresh proxy lands directly on version 3 —
+    /// the version `initializeV3` brings an upgraded proxy to — which leaves
+    /// `initializeV3` permanently uncallable on it. Seeds every default itself,
+    /// including `maxSplitVenues`.
     /// @param fallbackSwapRouter_ Address of fallback router used
     /// to execute the fallback swap. Reverts `ZeroAddress` if zero — it also
     /// doubles as the fallback venue sentinel, so a zero value would corrupt
@@ -127,7 +128,7 @@ contract PropAMMRouter is
     function initialize(address fallbackSwapRouter_, address fallbackQuoter_, address authority_)
         public
         onlyUninitialized
-        reinitializer(2)
+        reinitializer(3)
     {
         require(fallbackSwapRouter_ != address(0), ZeroAddress());
         require(fallbackQuoter_ != address(0), ZeroAddress());
@@ -144,11 +145,18 @@ contract PropAMMRouter is
         __Pausable_init();
     }
 
-    /// @notice Migrates a proxy initialized by the v1 implementation (version
-    /// 1) to v2: sets `maxSplitVenues` to `DEFAULT_MAX_SPLIT_VENUES` (20).
-    /// Intended to run ONLY as the payload of the upgrade itself:
-    /// `upgradeToAndCall(newImpl, abi.encodeCall(PropAMMRouter.initializeV2, ()))`.
-    /// @dev Deliberately NOT `restricted`; `reinitializer(2)` is its gate.
+    /// @notice Migrates a proxy running the pre-split implementation to this one:
+    /// sets `maxSplitVenues` to `DEFAULT_MAX_SPLIT_VENUES` (20). Intended to run
+    /// ONLY as the payload of the upgrade itself:
+    /// `upgradeToAndCall(newImpl, abi.encodeCall(PropAMMRouter.initializeV3, ()))`.
+    /// @dev Version 3 because the live mainnet proxy is already at `Initializable`
+    /// version 2: it was initialized at version 1, and an earlier upgrade ran a
+    /// `reinitializer(2)` (`Initialized(2)` at block 25275594). A
+    /// `reinitializer(2)` here would revert `InvalidInitialization` on that proxy
+    /// and take the whole upgrade down with it. A proxy still at version 1 is
+    /// admitted too.
+    ///
+    /// Deliberately NOT `restricted`; `reinitializer(3)` is its gate.
     /// `restricted` cannot work here: `upgradeToAndCall` delegatecalls this
     /// function, so the nested check runs against THIS selector. Through
     /// `AccessManager.execute` the caller is the manager, whose in-flight
@@ -158,16 +166,16 @@ contract PropAMMRouter is
     /// the selector on an already-configured manager goes through its target
     /// admin delay. Why the missing role check leaves nothing to hijack:
     ///  - it takes no arguments, so any call can only ever write the default;
-    ///  - run as the upgrade payload, it moves the proxy to version 2 in the
+    ///  - run as the upgrade payload, it moves the proxy to version 3 in the
     ///    same transaction as the upgrade, so no one else can reach it first;
-    ///  - a fresh deploy is already at version 2 (`initialize`), and the bare
+    ///  - a fresh deploy is already at version 3 (`initialize`), and the bare
     ///    implementation is disabled, so it reverts `InvalidInitialization` there.
-    /// Upgrading a v1 proxy WITHOUT this payload leaves the split capped at 0
+    /// Upgrading a proxy WITHOUT this payload leaves the split capped at 0
     /// (every split reverts `TooManyVenues` while any venue is listed) until
     /// someone — anyone — calls this, which can still only write 20. In that
     /// state, call this BEFORE any `setMaxSplitVenues`: until it runs, it can
     /// still overwrite a cap set in between.
-    function initializeV2() external reinitializer(2) {
+    function initializeV3() external reinitializer(3) {
         _setMaxSplitVenues(DEFAULT_MAX_SPLIT_VENUES);
     }
 
@@ -1400,7 +1408,7 @@ contract PropAMMRouter is
     }
 
     /// @dev Shared emit-store behind `setMaxSplitVenues`, `initialize` and
-    /// `initializeV2`, so an indexer sees the initial value as
+    /// `initializeV3`, so an indexer sees the initial value as
     /// `MaxSplitVenuesUpdated(0, 20)` exactly as if it had been set by hand.
     function _setMaxSplitVenues(uint256 newMax) private {
         emit MaxSplitVenuesUpdated(maxSplitVenues, newMax);
