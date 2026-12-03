@@ -33,9 +33,7 @@ def test_vendored_abi_matches_forge_inspect():
     )
     if result.returncode != 0:
         pytest.skip(f"forge inspect failed: {result.stderr.strip()}")
-    contract_abi = [
-        entry for entry in json.loads(result.stdout) if not _is_initializer(entry)
-    ]
+    contract_abi = [entry for entry in json.loads(result.stdout) if not _is_initializer(entry)]
     assert abi.ROUTER_ABI == contract_abi, (
         "vendored propamm_router_abi.json is stale — regenerate with "
         "`forge inspect PropAMMRouter abi --json`, dropping the initializers"
@@ -52,9 +50,7 @@ _INITIALIZER = re.compile(r"initialize(V\d+)?")
 
 
 def _is_initializer(entry: dict) -> bool:
-    return entry.get("type") == "function" and bool(
-        _INITIALIZER.fullmatch(entry.get("name", ""))
-    )
+    return entry.get("type") == "function" and bool(_INITIALIZER.fullmatch(entry.get("name", "")))
 
 
 # `address constant NAME = 0x…;` — file-level Solidity constants.
