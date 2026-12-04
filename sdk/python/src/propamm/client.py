@@ -33,15 +33,21 @@ RECEIPT_TIMEOUT_SECONDS = 120
 #:
 #: Keyed by on-chain function name; the tiers reflect how much quoting each
 #: entrypoint does (none -> all venues). Functions absent here are sent without an
-#: explicit limit, so web3 estimates them as usual. Values are set above the
-#: worst observed gas plus headroom.
+#: explicit limit, so web3 estimates them as usual.
+#:
+#: Values are a worst-case bound plus 15% headroom, measured against the live
+#: 12-venue whitelist with Titan's pAMM state: every venue's costliest quote (the
+#: all-venue tiers), plus the costliest execution path (a venue under-fills, then
+#: the Uniswap fallback runs), plus the fee skim, scaled for 63/64 gas forwarding.
+#: Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every venue added to
+#: the whitelist adds its quote cost to the all-venue tiers.
 GAS_LIMIT_BY_FUNCTION: dict[str, int] = {
-    "swapV1": 700_000,
-    "swapWithFeeV1": 750_000,
-    "swapViaSelectedVenuesV1": 700_000,
-    "swapViaSelectedVenuesWithFeeV1": 750_000,
-    "swapViaVenueV1": 500_000,
-    "swapViaVenueWithFeeV1": 550_000,
+    "swapV1": 4_500_000,
+    "swapWithFeeV1": 4_700_000,
+    "swapViaSelectedVenuesV1": 4_500_000,
+    "swapViaSelectedVenuesWithFeeV1": 4_700_000,
+    "swapViaVenueV1": 2_100_000,
+    "swapViaVenueWithFeeV1": 2_200_000,
 }
 
 
