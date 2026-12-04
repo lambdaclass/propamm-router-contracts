@@ -19,7 +19,8 @@ import {PropAMMRouter} from "./PropAMMRouter.sol";
 /// off-chain. `ADMIN_ROLE` (0) and `PUBLIC_ROLE` (2**64-1) are inherited.
 contract RouterAccessManager is AccessManager {
     /// @notice Sensitive, slow-path actions: UUPS upgrades (`upgradeToAndCall`),
-    /// fallback reconfiguration, and `rescueTokens`. Carries {UPGRADE_DELAY}.
+    /// fallback reconfiguration, the split venue cap (`setMaxSplitVenues`), and
+    /// `rescueTokens`. Carries {UPGRADE_DELAY}.
     uint64 public constant UPGRADER_ROLE = 1;
 
     /// @notice Emergency role for `pause`. Granted with a *zero* execution delay
@@ -107,13 +108,17 @@ contract RouterAccessManager is AccessManager {
         if (router == address(0)) revert ZeroAddress();
         routerConfigured = true;
 
-        // UPGRADER_ROLE: upgrades + fallback config (incl. per-pair fees) + rescue.
+        // UPGRADER_ROLE: upgrades + fallback config (incl. per-pair fees) + the
+        // split venue cap + rescue. `initializeV3` is deliberately left unmapped:
+        // it is not `restricted` (see its NatSpec) and runs only as the
+        // `upgradeToAndCall` payload, which this role already gates.
         _setTargetFunctionRole(router, UUPSUpgradeable.upgradeToAndCall.selector, UPGRADER_ROLE);
         _setTargetFunctionRole(router, PropAMMRouter.setFallbackSwapRouter.selector, UPGRADER_ROLE);
         _setTargetFunctionRole(router, PropAMMRouter.setFallbackQuoter.selector, UPGRADER_ROLE);
         _setTargetFunctionRole(router, PropAMMRouter.setFallbackFee.selector, UPGRADER_ROLE);
         _setTargetFunctionRole(router, PropAMMRouter.setPairFee.selector, UPGRADER_ROLE);
         _setTargetFunctionRole(router, PropAMMRouter.setPairFees.selector, UPGRADER_ROLE);
+        _setTargetFunctionRole(router, PropAMMRouter.setMaxSplitVenues.selector, UPGRADER_ROLE);
         _setTargetFunctionRole(router, PropAMMRouter.rescueTokens.selector, UPGRADER_ROLE);
 
         // GUARDIAN_ROLE: instant pause. RESUMER_ROLE: deliberate unpause.

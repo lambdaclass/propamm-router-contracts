@@ -25,6 +25,13 @@ import {RouterAccessManager} from "../src/RouterAccessManager.sol";
 ///                          (e.g. "PropAMMRouter.sol"). Recommended unless the
 ///                          new impl declares its predecessor via an
 ///                          oz-upgrades-from annotation.
+///   UPGRADE_CALLDATA       call to run on the proxy as part of the upgrade
+///                          (0x-prefixed hex). Default: empty. Upgrading the
+///                          live proxy (Initializable version 2) to the split
+///                          release MUST pass `$(cast calldata "initializeV3()")`
+///                          so the proxy is migrated in the same transaction;
+///                          upgrades of a proxy already at version 3 leave it
+///                          empty (`initializeV3` reverts there).
 contract Upgrade is Script {
     function run() public {
         address managerAddr = vm.envAddress("ACCESS_MANAGER");
@@ -41,8 +48,10 @@ contract Upgrade is Script {
         // Deploy + upgrade-safety-validate the new implementation WITHOUT applying it.
         address newImpl = Upgrades.prepareUpgrade(newImplName, opts);
 
-        // The exact call the timelock will perform. No reinitializer payload here.
-        bytes memory data = abi.encodeCall(UUPSUpgradeable.upgradeToAndCall, (newImpl, ""));
+        // The exact call the timelock will perform, with the reinitializer
+        // payload (if any) the new implementation needs.
+        bytes memory payload = vm.envOr("UPGRADE_CALLDATA", bytes(""));
+        bytes memory data = abi.encodeCall(UUPSUpgradeable.upgradeToAndCall, (newImpl, payload));
 
         // when = 0 => earliest allowed: now + the upgrader's execution delay.
         (bytes32 operationId,) = RouterAccessManager(managerAddr).schedule(proxy, data, 0);

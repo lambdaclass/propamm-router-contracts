@@ -93,14 +93,23 @@ whitelisted — is coalesced into one Uniswap V3 remainder leg. That remainder i
 from the `MAX_LEGS` cap: it's the safety net every split falls back on, not a planning
 choice, so a split executes **at most 6 legs total** (5 propAMM + 1 coalesced Uniswap).
 
-`MAX_SPLIT_VENUES = 12` bounds how large the whitelist can grow before `swapSplitV1` /
-`swapSplitWithFeeV1` stop working: `isSplitAvailable()` returns `false` once the
-whitelist outgrows that bound, and past it the split entrypoints revert `TooManyVenues`
-rather than silently probing an arbitrary subset (`EnumerableSet` ordering shifts on
-removal, so "the first 12" would be nondeterministic across calls). Every other
+`maxSplitVenues` (20 by default) bounds how large the whitelist can grow before
+`swapSplitV1` / `swapSplitWithFeeV1` stop working: `isSplitAvailable()` returns `false`
+once the whitelist outgrows that bound, and past it the split entrypoints revert
+`TooManyVenues` rather than silently probing an arbitrary subset (`EnumerableSet` ordering
+shifts on removal, so "the first 20" would be nondeterministic across calls). Every other
 entrypoint (`swapV1`, `quoteV1`, ...) is unaffected by the whitelist size. **Listing a
-venue past `MAX_SPLIT_VENUES` with `addVenue` disables both split entrypoints** — check
+venue past `maxSplitVenues` with `addVenue` disables both split entrypoints** — check
 `isSplitAvailable()` first if you plan to keep splitting available.
+
+`maxSplitVenues` is a storage variable (it replaced the former `MAX_SPLIT_VENUES = 12`
+constant), so an `UPGRADER_ROLE` holder can retune it with `setMaxSplitVenues(newMax)`,
+under the role's 7-day delay, without an upgrade. Each change emits
+`MaxSplitVenuesUpdated(oldMax, newMax)`. Planning gas grows with the whitelist (two probes
+per venue plus a sort), so raise it deliberately. `0` is accepted as a split-only off
+switch: while any venue is listed, both split entrypoints revert `TooManyVenues` (with an
+empty whitelist a split still runs, entirely through Uniswap V3). Because it is delayed,
+it is a way to retire the split, not an emergency brake; use `pause()` for that.
 
 #### Competing on size: `IPropAMMFillable`
 
@@ -186,7 +195,7 @@ To deploy the PropAMMRouter contract, run the `scripts/Deploy.s.sol` script. It 
 
 The roles and their delays are contract constants:
 
-- `UPGRADER_ROLE` — UUPS upgrades, fallback config (`setFallbackSwapRouter` / `setFallbackQuoter` / `setFallbackFee`), per-pair fee tuning (`setPairFee` / `setPairFees`), and `rescueTokens`. `UPGRADE_DELAY` = 7 days, so queued changes are publicly visible before they apply.
+- `UPGRADER_ROLE` — UUPS upgrades, fallback config (`setFallbackSwapRouter` / `setFallbackQuoter` / `setFallbackFee`), per-pair fee tuning (`setPairFee` / `setPairFees`), the split venue cap (`setMaxSplitVenues`), and `rescueTokens`. `UPGRADE_DELAY` = 7 days, so queued changes are publicly visible before they apply.
 - `GUARDIAN_ROLE` — `pause()`. Zero delay: an instant circuit breaker for a security council.
 - `RESUMER_ROLE` — `unpause()`. `RESUME_DELAY` = 2 hours, kept separate from the guardian because resuming is fail-open and should be deliberate.
 - `LISTING_ROLE` — venue whitelist management (`addVenue` / `removeVenue`). `LISTING_DELAY` = 1 day — a separate, operations-paced account, since listing is lower blast-radius than an upgrade (a bad venue just reverts and the Uniswap fallback engages).
@@ -317,22 +326,24 @@ Upgrades are gated through the `RouterAccessManager`: `_authorizeUpgrade` is `re
 
 > **Config precondition:** The whole fresh-deploy configuration is seeded only in `initialize` — i.e. on a fresh deploy — and is never re-applied on upgrade. This bites a proxy that predates that config in two ways. (1) Unconfigured pairs resolve their Uniswap fallback tier to the global `fallbackFee`; an enum-era deployment carries `fallbackFee = 0` after the upgrade, so the fallback resolves to tier `0` (invalid on Uniswap V3) for every unconfigured pair and reverts. (2) An enum-era deployment also has an **empty venue whitelist**, so `swapV1` can only ever take the Uniswap fallback and never routes the propAMMs. **After upgrading such a proxy, restore the config manually** to match a fresh `initialize`: call `setFallbackFee(3000)` and `setPairFees` for the deep tiers (USDT/USDC at `100`, USDT/WETH and USDC/WETH at `500`) as an `UPGRADER_ROLE` holder, then `addVenue` for each propAMM in [Deployed Contracts](#deployed-contracts) as a `LISTING_ROLE` holder. Until the fee backfill runs, the Uniswap fallback is unusable, so consider `pause()`-ing the router across the upgrade + config window if swaps could arrive in between (see "Running the upgrade" below).
 
+> **Upgrading the live proxy (`maxSplitVenues`):** this release appends the `maxSplitVenues` storage variable, which the live proxy reads as `0` (every split reverts `TooManyVenues` while any venue is listed). Upgrade it with the migration as the payload, `upgradeToAndCall(newImpl, abi.encodeCall(PropAMMRouter.initializeV3, ()))`, so it gets `maxSplitVenues = 20` in the same transaction. The migration is `reinitializer(3)` because the live proxy is already at `Initializable` version 2 (an earlier upgrade ran a `reinitializer(2)`); a `reinitializer(2)` payload would revert and take the whole upgrade with it. `initializeV3` is deliberately not `restricted` (a nested `restricted` check would run against `initializeV3`'s own selector and revert); `reinitializer(3)` gates it, it takes no arguments, and a fresh deploy's `initialize` already lands on version 3, so on fresh proxies it always reverts. The live manager's one-shot `configureRouter` predates `setMaxSplitVenues`, so until an `ADMIN_ROLE` holder maps it with `setTargetFunctionRole(proxy, [setMaxSplitVenues.selector], UPGRADER_ROLE)` (subject to the router's 7-day target admin delay) the selector falls back to `ADMIN_ROLE`.
+
 ### Writing a new implementation
 
 Place the new implementation under `src/` (for example `src/PropAMMRouterV2.sol`). It must:
 
 1. **Have a compatible storage layout:** and only append new storage variables at the end. Never reorder, rename, or remove existing storage slots.
 2. **Include the `@custom:oz-upgrades-from` annotation** pointing to the previous contract name. This is what triggers automatic storage-layout validation by `openzeppelin-foundry-upgrades`.
-3. **Use `reinitializer(n)`** (not `initializer`) if the new version needs to initialize new state, where `n` is the next version number.
+3. **Use `reinitializer(n)`** (not `initializer`) if the new version needs to initialize new state, where `n` is the next version number. The router is at version 3 (`initializeV3`), so the next one is `reinitializer(4)`. Also raise `initialize`'s own `reinitializer(3)` to `n` and have it seed the new state, so a fresh deploy lands on the latest version and the upgrade-only reinitializer can never run on it.
 
 Example skeleton:
 
 ```solidity
 /// @custom:oz-upgrades-from PropAMMRouter
-contract PropAMMRouterV2 {
+contract PropAMMRouterV4 {
     uint256 private _newField; // appended at the end of storage
 
-    function initializeV2(uint256 newField_) public reinitializer(2) {
+    function initializeV4(uint256 newField_) public reinitializer(4) {
         _newField = newField_;
     }
 }
@@ -349,11 +360,13 @@ It reads:
 - `ROUTER_PROXY`: address of the deployed proxy to upgrade.
 - `ROUTER_IMPL_NAME`: filename of the new implementation in `src/` (e.g. `"PropAMMRouterV2.sol"`).
 - `ROUTER_IMPL_REFERENCE` (optional): reference contract for storage-layout validation, unless the new implementation carries an `@custom:oz-upgrades-from` annotation.
+- `UPGRADE_CALLDATA` (optional): the reinitializer call to run as part of the upgrade, as 0x-prefixed calldata. Default: empty. **Required for the upgrade of the live proxy to this release:** `UPGRADE_CALLDATA=$(cast calldata "initializeV3()")`.
 
 ```bash
 export ACCESS_MANAGER=<manager address logged by Deploy.s.sol>
 export ROUTER_PROXY=<proxy address logged by Deploy.s.sol>
 export ROUTER_IMPL_NAME=PropAMMRouterV2.sol
+export UPGRADE_CALLDATA=$(cast calldata "initializeV3()")   # live proxy -> this release only
 forge clean && forge script scripts/Upgrade.s.sol \
     --broadcast --rpc-url $RPC_URL --private-key $UPGRADER_KEY
 ```
@@ -368,6 +381,6 @@ forge script scripts/Execute.s.sol \
     --broadcast --rpc-url $RPC_URL --private-key $UPGRADER_KEY
 ```
 
-`$UPGRADER_KEY` must hold `UPGRADER_ROLE`, and **the same account must run both steps** — the scheduled operation is keyed by `(caller, target, data)`. Alternatively, after the delay the upgrader can call `upgradeToAndCall(newImpl, "")` on the proxy directly; the `restricted` modifier consumes the schedule.
+`$UPGRADER_KEY` must hold `UPGRADER_ROLE`, and **the same account must run both steps** — the scheduled operation is keyed by `(caller, target, data)`. Alternatively, after the delay the upgrader can call `upgradeToAndCall(newImpl, payload)` on the proxy directly, with the exact `payload` that was scheduled; the `restricted` modifier consumes the schedule.
 
-The scheduled call passes no reinitializer calldata. If the new implementation defines a `reinitializer`, edit `scripts/Upgrade.s.sol` to encode it (e.g. `abi.encodeCall(PropAMMRouterV2.initializeV2, (newField))`) in place of the empty `""` before scheduling.
+The scheduled call carries `UPGRADE_CALLDATA` as its reinitializer payload (empty if unset). If a new implementation defines a `reinitializer`, pass its calldata there (e.g. `$(cast calldata "initializeV3(uint256)" 42)`).

@@ -63,8 +63,23 @@ contract PropAMMRouter is
     /// Starts empty (`initialize` seeds no venues) and is managed (access-controlled)
     /// via `addVenue` / `removeVenue`, so its size (and thus the
     /// `_pickBestPropAMM` loop bound) is trusted to stay small.
-    /// @dev Declared last to keep the upgradeable storage layout append-only.
+    /// @dev Appended after the original state variables to keep the upgradeable
+    /// storage layout append-only.
     EnumerableSet.AddressSet private _whitelistedVenues;
+    /// @notice Largest whitelist `swapSplitV1` / `swapSplitWithFeeV1` will plan
+    /// over. Past it both revert `TooManyVenues` rather than truncate, because
+    /// `EnumerableSet` ordering shifts on removal and a truncated probe set would
+    /// be nondeterministic. Check `isSplitAvailable()` before listing a venue.
+    /// Set to `DEFAULT_MAX_SPLIT_VENUES` (20) by `initialize` on a fresh deploy
+    /// and by `initializeV3` on a proxy upgraded from the pre-split
+    /// implementation; settable (access-controlled) via `setMaxSplitVenues`.
+    /// @dev Replaces the former `MAX_SPLIT_VENUES = 12` constant. Declared after
+    /// `_whitelistedVenues` so the layout stays strictly append-only: an upgraded
+    /// proxy reads this slot as 0 until `initializeV3` runs.
+    uint256 public maxSplitVenues;
+
+    /// @dev Value `initialize` / `initializeV3` give `maxSplitVenues`.
+    uint256 private constant DEFAULT_MAX_SPLIT_VENUES = 20;
 
     //------------//
     // Initialize //
@@ -75,8 +90,25 @@ contract PropAMMRouter is
         _disableInitializers();
     }
 
+    /// @dev Admits only a never-initialized proxy. Paired with `initialize`'s
+    /// `reinitializer(3)`, which on its own would also accept an initialized
+    /// proxy below version 3 (the live mainnet proxy is at version 2): a proxy
+    /// upgraded onto this implementation without running `initializeV3` would
+    /// then let anyone re-run `initialize` with their own authority. Must be
+    /// listed BEFORE `reinitializer(3)`, which has already bumped the version to
+    /// 3 by the time the function body runs.
+    modifier onlyUninitialized() {
+        require(_getInitializedVersion() == 0, InvalidInitialization());
+        _;
+    }
+
     /// @notice Initializes the router, pinning the fallback venue address
     /// and the `AccessManager` authority that governs administrative actions.
+    /// @dev Fresh deploys only (`onlyUninitialized`). Uses `reinitializer(3)`
+    /// rather than `initializer` so a fresh proxy lands directly on version 3 —
+    /// the version `initializeV3` brings an upgraded proxy to — which leaves
+    /// `initializeV3` permanently uncallable on it. Seeds every default itself,
+    /// including `maxSplitVenues`.
     /// @param fallbackSwapRouter_ Address of fallback router used
     /// to execute the fallback swap. Reverts `ZeroAddress` if zero — it also
     /// doubles as the fallback venue sentinel, so a zero value would corrupt
@@ -85,14 +117,19 @@ contract PropAMMRouter is
     /// the fallback swap off-chain. Reverts `ZeroAddress` if zero.
     /// @param authority_ The `AccessManager` instance that governs every
     /// `restricted` administrative entrypoint: `_authorizeUpgrade` (UUPS
-    /// upgrades), the fallback and pair-fee setters, the venue whitelist
-    /// (`addVenue` / `removeVenue`), `pause`/`unpause`, and `rescueTokens`.
+    /// upgrades), the fallback and pair-fee setters, the split venue cap
+    /// (`setMaxSplitVenues`), the venue whitelist (`addVenue` / `removeVenue`),
+    /// `pause`/`unpause`, and `rescueTokens`.
     /// Which role may call each selector, the per-role execution delays, and the
     /// instant guardian pause are all configured on the manager itself — not
     /// here — so the router stays policy-agnostic. Reverts `ZeroAddress` if zero;
     /// `__AccessManaged_init` does not validate it and a zero authority would
     /// leave the contract permanently unmanageable.
-    function initialize(address fallbackSwapRouter_, address fallbackQuoter_, address authority_) public initializer {
+    function initialize(address fallbackSwapRouter_, address fallbackQuoter_, address authority_)
+        public
+        onlyUninitialized
+        reinitializer(3)
+    {
         require(fallbackSwapRouter_ != address(0), ZeroAddress());
         require(fallbackQuoter_ != address(0), ZeroAddress());
         require(authority_ != address(0), ZeroAddress());
@@ -102,9 +139,44 @@ contract PropAMMRouter is
         fallbackFee = 3000;
 
         _seedDefaultPairFees();
+        _setMaxSplitVenues(DEFAULT_MAX_SPLIT_VENUES);
 
         __AccessManaged_init(authority_);
         __Pausable_init();
+    }
+
+    /// @notice Migrates a proxy running the pre-split implementation to this one:
+    /// sets `maxSplitVenues` to `DEFAULT_MAX_SPLIT_VENUES` (20). Intended to run
+    /// ONLY as the payload of the upgrade itself:
+    /// `upgradeToAndCall(newImpl, abi.encodeCall(PropAMMRouter.initializeV3, ()))`.
+    /// @dev Version 3 because the live mainnet proxy is already at `Initializable`
+    /// version 2: it was initialized at version 1, and an earlier upgrade ran a
+    /// `reinitializer(2)` (`Initialized(2)` at block 25275594). A
+    /// `reinitializer(2)` here would revert `InvalidInitialization` on that proxy
+    /// and take the whole upgrade down with it. A proxy still at version 1 is
+    /// admitted too.
+    ///
+    /// Deliberately NOT `restricted`; `reinitializer(3)` is its gate.
+    /// `restricted` cannot work here: `upgradeToAndCall` delegatecalls this
+    /// function, so the nested check runs against THIS selector. Through
+    /// `AccessManager.execute` the caller is the manager, whose in-flight
+    /// execution context covers only `upgradeToAndCall`; through a direct
+    /// `upgradeToAndCall` by the role holder, this selector is unmapped and
+    /// defaults to `ADMIN_ROLE`. Either way the upgrade would revert, and mapping
+    /// the selector on an already-configured manager goes through its target
+    /// admin delay. Why the missing role check leaves nothing to hijack:
+    ///  - it takes no arguments, so any call can only ever write the default;
+    ///  - run as the upgrade payload, it moves the proxy to version 3 in the
+    ///    same transaction as the upgrade, so no one else can reach it first;
+    ///  - a fresh deploy is already at version 3 (`initialize`), and the bare
+    ///    implementation is disabled, so it reverts `InvalidInitialization` there.
+    /// Upgrading a proxy WITHOUT this payload leaves the split capped at 0
+    /// (every split reverts `TooManyVenues` while any venue is listed) until
+    /// someone — anyone — calls this, which can still only write 20. In that
+    /// state, call this BEFORE any `setMaxSplitVenues`: until it runs, it can
+    /// still overwrite a cap set in between.
+    function initializeV3() external reinitializer(3) {
+        _setMaxSplitVenues(DEFAULT_MAX_SPLIT_VENUES);
     }
 
     /// @notice Seeds the deep mainnet Uniswap V3 fallback fee tiers so a
@@ -472,13 +544,6 @@ contract PropAMMRouter is
     /// choice — so a split executes at most `MAX_LEGS + 1` legs.
     uint256 public constant MAX_LEGS = 5;
 
-    /// @notice Maximum whitelist size `swapSplitV1` can plan over. Beyond this
-    /// the entrypoint reverts `TooManyVenues` rather than truncating, because
-    /// `EnumerableSet` ordering shifts on removal and a truncated probe set
-    /// would be nondeterministic. Check with `isSplitAvailable()` before
-    /// listing a venue.
-    uint256 public constant MAX_SPLIT_VENUES = 12;
-
     /// @notice One planned leg. Internal: callers never supply legs, the
     /// router plans them, so this is deliberately absent from `IPropAMMRouter`.
     /// @param venue The venue to route through, or `fallbackSwapRouter`.
@@ -493,7 +558,7 @@ contract PropAMMRouter is
 
     /// @inheritdoc IPropAMMRouter
     function isSplitAvailable() external view returns (bool) {
-        return whitelistedVenueCount() <= MAX_SPLIT_VENUES;
+        return whitelistedVenueCount() <= maxSplitVenues;
     }
 
     /// @dev Bundled `_executeLegs` inputs. A struct rather than positional
@@ -605,12 +670,12 @@ contract PropAMMRouter is
         require(amountIn <= type(uint128).max, AmountTooLarge(amountIn));
     }
 
-    /// @dev Snapshots the whitelist into memory. Reverts past the cap rather
-    /// than truncating: `EnumerableSet` ordering shifts on removal, so "the
-    /// first twelve" would be nondeterministic across calls.
+    /// @dev Snapshots the whitelist into memory. Reverts past `maxSplitVenues`
+    /// rather than truncating: `EnumerableSet` ordering shifts on removal, so
+    /// "the first `maxSplitVenues`" would be nondeterministic across calls.
     function _collectVenues() internal view returns (address[] memory venueSet) {
         uint256 n = whitelistedVenueCount();
-        require(n <= MAX_SPLIT_VENUES, TooManyVenues(n));
+        require(n <= maxSplitVenues, TooManyVenues(n));
         venueSet = new address[](n);
         for (uint256 i = 0; i < n; i++) {
             venueSet[i] = whitelistedVenueAt(i);
@@ -1318,6 +1383,38 @@ contract PropAMMRouter is
         _pairFee[key] = fee;
     }
 
+    //------------------//
+    // Split Management //
+    //------------------//
+
+    /// @notice Sets `maxSplitVenues`, the largest whitelist `swapSplitV1` /
+    /// `swapSplitWithFeeV1` will plan over.
+    /// @dev Access-controlled via the AccessManager authority. Lets the split
+    /// keep up with a growing whitelist without a contract upgrade; planning gas
+    /// grows with the whitelist (two probes per venue plus an insertion sort), so
+    /// raise it deliberately. Lowering it below `whitelistedVenueCount()` makes
+    /// both split entrypoints revert `TooManyVenues` and `isSplitAvailable()`
+    /// return false; no other entrypoint is affected.
+    ///
+    /// `0` is allowed, as a split-only off switch: while any venue is listed,
+    /// both split entrypoints revert `TooManyVenues`. With an EMPTY whitelist a
+    /// split still runs and routes the whole order through Uniswap V3, exactly as
+    /// it does under any cap. This setter sits behind a delayed role, so `0` is a
+    /// deliberate way to retire the split, not an emergency brake — `pause()` is
+    /// the instant one.
+    /// @param newMax The new cap on the whitelist size the split will plan over.
+    function setMaxSplitVenues(uint256 newMax) external restricted {
+        _setMaxSplitVenues(newMax);
+    }
+
+    /// @dev Shared emit-store behind `setMaxSplitVenues`, `initialize` and
+    /// `initializeV3`, so an indexer sees the initial value as
+    /// `MaxSplitVenuesUpdated(0, 20)` exactly as if it had been set by hand.
+    function _setMaxSplitVenues(uint256 newMax) private {
+        emit MaxSplitVenuesUpdated(maxSplitVenues, newMax);
+        maxSplitVenues = newMax;
+    }
+
     //----------------------//
     // Whitelist Management //
     //----------------------//
@@ -1333,10 +1430,10 @@ contract PropAMMRouter is
     /// and, on an explicit swap, the reverting `_dispatchVenue` rolls back and the
     /// Uniswap fallback engages — no funds are stranded.
     ///
-    /// Listing past `MAX_SPLIT_VENUES` disables `swapSplitV1` / `swapSplitWithFeeV1`
+    /// Listing past `maxSplitVenues` disables `swapSplitV1` / `swapSplitWithFeeV1`
     /// entirely (they start reverting `TooManyVenues`) without affecting this or any
     /// other venue's use in `swapV1` / `quoteV1`. Check `isSplitAvailable()` first if
-    /// splitting should stay available.
+    /// splitting should stay available, or raise the cap with `setMaxSplitVenues`.
     /// @param venue The venue address to whitelist.
     function addVenue(address venue) external restricted {
         _addVenue(venue);
