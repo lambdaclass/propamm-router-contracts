@@ -456,8 +456,9 @@ class PropAmmRouter:
         :class:`InvalidInputError` for a split swap (use
         :meth:`wait_for_split_swap`): one that calls the router's split
         entrypoints directly, or any transaction with several router ``Swapped``
-        events. A one-leg split routed through another contract cannot be told
-        apart from a plain swap.
+        events (which may also be several separate swaps, e.g. an aggregator's
+        multi-hop route). A one-leg split routed through another contract cannot
+        be told apart from a plain swap.
         """
         receipt = await self.client.wait_for_transaction(tx_hash)
         if receipt["status"] != 1:
@@ -478,7 +479,8 @@ class PropAmmRouter:
         if len(swapped) > 1:
             raise InvalidInputError(
                 f"transaction {tx_hash} emitted {len(swapped)} router Swapped events: "
-                "it is a split swap, decode it with wait_for_split_swap"
+                "a split swap (decode it with wait_for_split_swap) or several swaps "
+                "in one transaction"
             )
 
         args = swapped[0]

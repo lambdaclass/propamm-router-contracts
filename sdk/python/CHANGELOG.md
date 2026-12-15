@@ -38,7 +38,8 @@ All notable changes to the Python SDK (`propamm`) are documented here.
 
 - **`wait_for_swap` refuses split swaps** with an `InvalidInputError` that
   points to `wait_for_split_swap`. It catches two cases: a receipt with more
-  than one router `Swapped` event, and a transaction that calls
+  than one router `Swapped` event (a split, or several swaps in one
+  transaction), and a transaction that calls
   `swapSplitV1` / `swapSplitWithFeeV1` on the router directly. Previously it
   reported the first leg as the whole swap. A one-leg split with a fee would
   also have reported the gross amount as `amount_out`. `wait_for_swap` now

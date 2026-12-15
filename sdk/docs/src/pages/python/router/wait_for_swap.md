@@ -24,8 +24,9 @@ Raises if the transaction reverted or emitted no `Swapped` event. Split swaps
 raise an `InvalidInputError` pointing to
 [`wait_for_split_swap`](#wait-for-split-swap) instead of reporting one leg as
 the whole swap. It catches a receipt with more than one router `Swapped`
-event, and a transaction that calls `swapSplitV1` / `swapSplitWithFeeV1` on
-the router directly (`wait_for_swap` fetches the transaction to check its
+event (which may also be several separate swaps in one transaction, such as an
+aggregator's multi-hop route), and a transaction that calls `swapSplitV1` /
+`swapSplitWithFeeV1` on the router directly (`wait_for_swap` fetches the transaction to check its
 selector). A one-leg split routed through another contract cannot be detected
 this way. It would decode as a plain swap, with the leg's gross output as
 `amount_out`.

@@ -176,7 +176,11 @@ from propamm.common.helpers import apply_slippage, deadline_in
 from propamm.common.tokens import USDC, WETH
 
 amount_in = 50_000 * 10**6
-quote = await router.quote_split(USDC, WETH, amount_in, SplitQuoteOptions(account=account.address))
+fee = FrontendFee(bps=10, recipient="0x...")
+# Quote with the same fee, so the net amount_out_min comes from a net quote.
+quote = await router.quote_split(
+    USDC, WETH, amount_in, SplitQuoteOptions(account=account.address, frontend_fee=fee)
+)
 
 await router.approve(USDC, amount_in)
 result = await router.swap_split_and_wait(
@@ -188,7 +192,7 @@ result = await router.swap_split_and_wait(
         recipient=account.address,
         deadline=deadline_in(300),
     ),
-    SplitSwapOptions(frontend_fee=FrontendFee(bps=10, recipient="0x...")),
+    SplitSwapOptions(frontend_fee=fee),
 )
 for leg in result.legs:
     print(leg.venue, leg.amount_in, leg.amount_out)
