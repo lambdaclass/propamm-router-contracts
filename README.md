@@ -31,6 +31,7 @@ Venues are identified **by address**: the proprietary AMM routers (FermiSwap, Ki
 - `quoteV1(tokenIn, tokenOut, amount)`: quotes every venue (the proprietary AMMs and the Uniswap V3 fallback) and returns the best `amountOut` along with the venue address that produced it. Reverts `NoQuotesAvailable` if every venue is skipped or reverts.
 - `quoteVenueV1(venue, tokenIn, tokenOut, amount)`: quotes a single venue by address. Reverts `UnknownVenue` for any address that is neither a proprietary AMM nor the SwapRouter02 fallback, and bubbles up any underlying venue revert.
 - `quoteSelectedVenuesV1(venues, tokenIn, tokenOut, amountIn)`: quotes only the caller-supplied `venues` subset and returns the best `(bestAmountOut, bestVenue)`. Venues that revert (including non-whitelisted addresses) are skipped; reverts `NoQuotesAvailable` if none of them can be priced.
+- `quoteSplitV1(tokenIn, tokenOut, amountIn)`: quotes `swapSplitV1` without moving funds. Returns `(amountOut, legs)`, where each leg is `(venue, amountIn, amountOut)`. See [Quoting a split](#quoting-a-split) below.
 
 The Uniswap V3 fallback prices and swaps at a per-pair fee tier, resolved on every quote and swap: the per-pair override for that pair if one exists, otherwise the global `fallbackFee` (`3000`, i.e. the 0.30% tier, by default). Callers never pass a fee. An `UPGRADER_ROLE` holder sets overrides with `setPairFee(tokenA, tokenB, fee)` or `setPairFees(tokenA[], tokenB[], fee[])` (order-independent; `fee == 0` clears an override), and retunes the global default with `setFallbackFee` — all without a contract upgrade. This lets stablecoin pairs use their tight tier (e.g. USDC/USDT at `100`) while volatile pairs keep `3000`/`10000`. Query the effective tier with `resolvedFee(tokenIn, tokenOut)` and the raw override with `getPairFee(tokenA, tokenB)`.
 
@@ -47,7 +48,7 @@ The Uniswap V3 fallback branch also prices via revert-based simulation, since Qu
 As a consequence:
 
 - `quoteV1` and `quoteVenueV1` are not `view`. They must be called via `eth_call` (staticcall) from off-chain so the simulated swaps are rolled back automatically.
-- The Kipseli simulation pulls `tokenIn` from the router's own balance. When quoting against Kipseli (directly via `quoteVenueV1`, or implicitly through `quoteV1`), the RPC call must include a `stateDiff` override that gives the router a sufficient balance of `tokenIn`. Without the override, the Kipseli branch is silently skipped while the other branches still quote.
+- The Kipseli simulation pulls `tokenIn` from the router's own balance. When quoting against Kipseli (directly via `quoteVenueV1`, or implicitly through `quoteV1` or `quoteSplitV1`), the RPC call must include a `stateDiff` override that gives the router a sufficient balance of `tokenIn`. Without the override, the Kipseli branch is silently skipped while the other branches still quote.
 
 ### Frontend fees
 
@@ -110,6 +111,27 @@ per venue plus a sort), so raise it deliberately. `0` is accepted as a split-onl
 switch: while any venue is listed, both split entrypoints revert `TooManyVenues` (with an
 empty whitelist a split still runs, entirely through Uniswap V3). Because it is delayed,
 it is a way to retire the split, not an emergency brake; use `pause()` for that.
+
+#### Quoting a split
+
+`quoteSplitV1(tokenIn, tokenOut, amountIn)` runs the same planner `swapSplitV1` runs for
+the same arguments, in the same state, and returns the plan without moving funds. It needs
+no approval, works while the router is paused, and reverts with `ZeroAmount`,
+`AmountTooLarge`, `IdenticalTokens` or `TooManyVenues` in the same cases the swap does.
+The legs come back in execution order, propAMM legs first and the coalesced Uniswap V3
+remainder last. While every leg fills, they match the swap's `Swapped` events one to one.
+
+- A propAMM leg's `amountOut` is the floor `swapSplitV1` holds that leg to: the venue's
+  probe quote, pro-rated to the leg. A leg that fills delivers at least that much. A leg
+  that does not fill falls back to Uniswap V3, so the executed legs then differ from the quote.
+- The remainder's `amountOut` is one QuoterV2 quote for all of it. If QuoterV2 cannot
+  price it, the call reverts rather than return a quote that leaves the remainder out.
+
+`swapSplitV1` plans while holding the caller's input, and Kipseli prices only against the
+router's balance. Fund the router with `amountIn` of `tokenIn` through a `stateDiff`
+override (see [Kipseli quote caveat](#kipseli-quote-caveat)), or Kipseli drops out of the
+quoted plan. The quote is gross of frontend fees: `swapSplitWithFeeV1` would deliver
+`amountOut - amountOut * fee.bps / 10_000` of it to the recipient.
 
 #### Competing on size: `IPropAMMFillable`
 

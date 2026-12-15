@@ -45,6 +45,19 @@ interface IPropAMMRouter {
         address recipient;
     }
 
+    /// @notice One leg of a split planned by `quoteSplitV1`.
+    /// @param venue The propAMM that would fill the leg, or the fallback venue
+    /// address for the Uniswap V3 remainder.
+    /// @param amountIn The share of the order's `tokenIn` routed to `venue`.
+    /// @param amountOut The `tokenOut` the plan expects from this leg: the
+    /// leg's floor (`swapSplitV1` falls the leg back to Uniswap V3 if `venue`
+    /// delivers less) for a propAMM, and a QuoterV2 quote for the remainder.
+    struct QuotedLeg {
+        address venue;
+        uint256 amountIn;
+        uint256 amountOut;
+    }
+
     /// @notice Swaps an exact `amountIn` of `tokenIn` for as much `tokenOut` as
     /// possible, routing through the best-quoting venue and falling back to the
     /// public-venue fallback if the chosen venue fails to fill.
@@ -237,6 +250,35 @@ interface IPropAMMRouter {
     function quoteSelectedVenuesV1(address[] calldata venues, address tokenIn, address tokenOut, uint256 amountIn)
         external
         returns (uint256 bestAmountOut, address bestVenue);
+
+    /// @notice Quotes `swapSplitV1`: plans the split it would plan for the same
+    /// arguments in the same state, and prices each leg, without moving funds.
+    /// @dev Not `view`; call it through `eth_call`. Takes no approval and works
+    /// while the router is paused. Reverts where `swapSplitV1` would revert
+    /// before planning (`ZeroAmount`, `AmountTooLarge`, `IdenticalTokens`,
+    /// `TooManyVenues`), and bubbles up the QuoterV2 revert if the Uniswap V3
+    /// remainder cannot be priced.
+    ///
+    /// `swapSplitV1` plans while holding the caller's `amountIn`, and some
+    /// venues price only against the router's own balance (see the README's
+    /// Kipseli quote caveat). Fund the router with `amountIn` of `tokenIn`
+    /// through a `stateDiff` override, or those venues drop out of the plan.
+    ///
+    /// The legs come back in execution order and match `swapSplitV1`'s
+    /// `Swapped` events one-to-one while every leg fills. A propAMM leg's
+    /// `amountOut` is the floor `swapSplitV1` holds it to, pro-rated from the
+    /// venue's probe quote, so a leg that fills delivers at least that much.
+    /// The Uniswap V3 remainder is one QuoterV2 quote for every input not
+    /// placed with a propAMM, which is how `swapSplitV1` executes it.
+    /// @param tokenIn The token being sold (or the ETH sentinel).
+    /// @param tokenOut The token being bought (or the ETH sentinel).
+    /// @param amountIn The exact input to split. Bounded to `type(uint128).max`.
+    /// @return amountOut The sum of every leg's `amountOut`.
+    /// @return legs The planned legs, propAMM legs first and the Uniswap V3
+    /// remainder, if any, last.
+    function quoteSplitV1(address tokenIn, address tokenOut, uint256 amountIn)
+        external
+        returns (uint256 amountOut, QuotedLeg[] memory legs);
 
     /// @notice Splits one exact-input swap across whitelisted propAMM venues,
     /// planning the split ONCHAIN in this same transaction.
