@@ -182,7 +182,8 @@ The result is also checked against the request, and any mismatch raises a
   `token_in` / `token_out`;
 - the legs' inputs add up to `amount_in`;
 - a `FrontendFeeCharged` is present exactly when `opts.frontend_fee` is set,
-  paid to its recipient;
+  paid to its recipient. The router floors the fee and skips the event when it
+  rounds to zero, so a dust-sized output may carry none;
 - the return value is at most the legs' output minus the fee;
 - with overrides, the node simulated the requested block number.
 

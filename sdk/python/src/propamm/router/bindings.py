@@ -431,15 +431,19 @@ class PropAmmRouter:
         if legs_in != amount_in:
             raise ClientError(f"simulated split legs sell {legs_in}, but {amount_in} was requested")
         wanted_fee = opts.frontend_fee
-        if fee is None or wanted_fee is None:
-            fee_matches = fee is None and wanted_fee is None
+        gross = sum(leg.amount_out for leg in legs)
+        if fee is not None:
+            fee_matches = wanted_fee is not None and _eq(fee.recipient, wanted_fee.recipient)
+        elif wanted_fee is not None:
+            # The router floors the fee and emits FrontendFeeCharged only when it is non-zero.
+            fee_matches = gross * wanted_fee.bps < 10_000
         else:
-            fee_matches = _eq(fee.recipient, wanted_fee.recipient)
+            fee_matches = True
         if not fee_matches:
             raise ClientError(
                 f"simulated split charged fee {fee}, but the request's fee is {wanted_fee}"
             )
-        net = sum(leg.amount_out for leg in legs) - (fee.amount if fee else 0)
+        net = gross - (fee.amount if fee else 0)
         if amount_out > net:
             raise ClientError(
                 f"simulated {swap.fn_name} returned {amount_out}, more than its legs net ({net})"

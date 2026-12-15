@@ -505,6 +505,26 @@ async def test_quote_split_rejects_a_return_value_above_the_legs_net(name, fee, 
         )
 
 
+@pytest.mark.parametrize(("bps", "accepted"), [(99, True), (100, False)])
+async def test_quote_split_accepts_a_requested_fee_that_floors_to_zero(bps, accepted):
+    """The router emits no FrontendFeeCharged when the floored fee is zero."""
+    logs = list(FIXTURES["plain"]["call"]["logs"])
+    for i in _router_swapped_indexes(logs):
+        logs[i] = _with_word(logs[i], 1, format(50, "064x"))
+    swap = {**FIXTURES["plain"]["call"], "logs": logs, "returnData": "0x" + format(100, "064x")}
+    router, _ = _router(_simulated(FIXTURES["approve_ok"], FIXTURES["approve_ok"], swap))
+    opts = SplitQuoteOptions(
+        account=SENDER, frontend_fee=FrontendFee(bps=bps, recipient=FEE_RECIPIENT)
+    )
+
+    if accepted:
+        quote = await router.quote_split(USDC, WETH, AMOUNT_IN, opts)
+        assert quote.amount_out == 100
+    else:
+        with pytest.raises(ClientError, match="fee"):
+            await router.quote_split(USDC, WETH, AMOUNT_IN, opts)
+
+
 OTHER_ACCOUNT = to_checksum_address("0x" + "be" * 20)
 OTHER_FEE = FrontendFee(bps=10, recipient=OTHER_ACCOUNT)
 MY_FEE = FrontendFee(bps=10, recipient=FEE_RECIPIENT)

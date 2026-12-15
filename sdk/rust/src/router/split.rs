@@ -241,7 +241,7 @@ impl PropAmmRouter {
                 token_in,
                 token_out,
                 amount_in,
-                fee_recipient: opts.frontend_fee.map(|fee| fee.recipient),
+                fee: opts.frontend_fee,
                 block_number,
             },
         )
@@ -348,7 +348,7 @@ pub(super) struct ExpectedSplit {
     pub token_in: Address,
     pub token_out: Address,
     pub amount_in: U256,
-    pub fee_recipient: Option<Address>,
+    pub fee: Option<FrontendFee>,
     /// The overridden block number, when overrides applied.
     pub block_number: Option<u64>,
 }
@@ -440,15 +440,21 @@ pub(super) fn split_quote_from_simulation(
             totals.amount_in, expected.amount_in
         )));
     }
-    match (expected.fee_recipient, &logs.fee) {
+    match (expected.fee, &logs.fee) {
         (None, None) => {}
-        (Some(wanted), Some(fee)) if fee.recipient == wanted => {}
+        (Some(wanted), Some(fee)) if fee.recipient == wanted.recipient => {}
         (Some(wanted), Some(fee)) => {
             return Err(mismatch(format!(
-                "charged its fee to {:#x}, expected {wanted:#x}",
-                fee.recipient
+                "charged its fee to {:#x}, expected {:#x}",
+                fee.recipient, wanted.recipient
             )));
         }
+        // The router floors the fee and emits FrontendFeeCharged only when it is non-zero.
+        (Some(wanted), None)
+            if totals
+                .amount_out
+                .checked_mul(U256::from(wanted.bps))
+                .is_some_and(|scaled| scaled < U256::from(10_000)) => {}
         (Some(_), None) => return Err(mismatch("charged no frontend fee".into())),
         (None, Some(_)) => return Err(mismatch("charged an unrequested frontend fee".into())),
     }

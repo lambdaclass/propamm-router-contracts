@@ -1272,7 +1272,7 @@ fn split_quote_needs_one_result_per_approval_step() {
         token_in,
         token_out: WETH,
         amount_in: fixture_amount_in("plain"),
-        fee_recipient: None,
+        fee: None,
         block_number: None,
     };
     for (token_in, count) in [(USDC, 1), (USDC, 2), (ETH_SENTINEL, 2)] {
@@ -1345,6 +1345,46 @@ async fn quote_split_requires_the_fee_event_iff_a_fee_was_requested() {
             .await
             .expect_err(case);
         assert!(matches!(error, Error::Abi(_)), "{case}: {error:?}");
+    }
+}
+
+#[tokio::test]
+async fn quote_split_accepts_a_requested_fee_that_floors_to_zero() {
+    let mut swap = fixtures()["plain"]["call"].clone();
+    let router = format!("{:#x}", router_address());
+    let mut legs = 0;
+    for log in swap["logs"].as_array_mut().unwrap() {
+        if log["address"].as_str().unwrap().to_lowercase() == router {
+            let data = log["data"].as_str().unwrap().to_string();
+            log["data"] = json!(format!("{}{:064x}{}", &data[..66], 50, &data[130..]));
+            legs += 1;
+        }
+    }
+    assert_eq!(legs, 2);
+    swap["returnData"] = json!(format!("{:#066x}", 100));
+    for (bps, accepted) in [(99u16, true), (100u16, false)] {
+        let node = erc20_quote_node(swap.clone());
+        let result = router_on(&node)
+            .quote_split_with(
+                USDC,
+                WETH,
+                fixture_amount_in("plain"),
+                &SplitQuoteOptions {
+                    frontend_fee: Some(FrontendFee {
+                        bps,
+                        recipient: parse_address(DEAD).unwrap(),
+                    }),
+                    ..quote_opts(sender())
+                },
+            )
+            .await;
+        match (accepted, result) {
+            (true, Ok(quote)) => assert_eq!(quote.amount_out, U256::from(100)),
+            (false, Err(Error::Abi(message))) => {
+                assert!(message.contains("no frontend fee"), "{message}")
+            }
+            (_, other) => panic!("bps {bps}: {other:?}"),
+        }
     }
 }
 

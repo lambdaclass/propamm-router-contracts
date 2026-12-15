@@ -160,7 +160,8 @@ returning `false`; an approval returning nothing (USDT) is accepted.
 fails with `Error::Abi` otherwise: one result per call sent; every leg from
 and to the account, with the requested `token_in` and `token_out`; leg inputs
 summing to `amount_in`; a `FrontendFeeCharged` event exactly when
-`frontend_fee` is set, to its recipient, and after every leg; a return value
+`frontend_fee` is set (none when the floored fee is zero, as the router then
+skips the event), to its recipient, and after every leg; a return value
 no larger than the legs' outputs minus the fee; and, with overrides, a
 simulated block numbered as the snapshot's.
 
