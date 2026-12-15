@@ -21,8 +21,15 @@ await router.waitForSwap(hash);
 The decoded swap outcome.
 
 Throws if the transaction reverted or emitted no `Swapped` event. Also throws
-when the receipt carries more than one router `Swapped` event: that is a
-split swap, decode it with [`waitForSplitSwap`](#waitforsplitswap).
+for a split swap, pointing to [`waitForSplitSwap`](#waitforsplitswap): a
+transaction that calls the router's `swapSplitV1` / `swapSplitWithFeeV1`
+directly, or one whose receipt carries more than one router `Swapped` event.
+
+A split sent through another contract (e.g. an aggregator) is only caught by
+the second check. A one-leg split routed that way looks like a regular swap,
+and with a frontend fee its decoded `amountOut` is the **gross** leg output,
+since split legs emit gross amounts while regular swaps emit net ones. Decode
+splits with `waitForSplitSwap`.
 
 ## Parameters
 

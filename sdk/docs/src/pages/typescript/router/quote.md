@@ -138,6 +138,11 @@ A runnable version lives in `examples/split-quote.ts`.
   gas-price checks are off (`validation: false`) and the simulation sets its own
   allowance, but the router still pulls the input. `account` defaults to the
   client's signer; without either, `quoteSplit` throws.
+- **With overrides, the node must have the parent of the snapshot's block.**
+  The simulation builds on that block (the state Titan computed its overrides
+  against) and simulates the snapshot's block on top of it; without
+  overrides it builds on `latest`. A node lagging behind Titan returns an
+  error rather than a quote.
 
 ### Returns
 

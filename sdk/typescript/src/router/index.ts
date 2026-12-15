@@ -10,11 +10,15 @@ import {
   MethodNotFoundRpcError,
   MethodNotSupportedRpcError,
   erc20Abi,
+  getAbiItem,
   isAddressEqual,
   parseEventLogs,
+  toFunctionSelector,
   zeroAddress,
+  type AbiFunction,
   type Address,
   type Hash,
+  type Hex,
   type Log,
   type StateOverride,
   type TransactionReceipt,
@@ -300,7 +304,9 @@ export class PropAmmRouter {
    * `approve(router, amountIn)` (skipped for ETH input) and then the split
    * swap from `opts.account`, with `amountOutMin = 0` and the account as
    * recipient, under the same state and block overrides `quote` applies.
-   * Nonce and gas-price checks are off, but the account must hold `amountIn` of
+   * With overrides the simulation builds on the parent of the snapshot's block
+   * (the state Titan computed them against); without, on `latest`. Nonce and
+   * gas-price checks are off, but the account must hold `amountIn` of
    * `tokenIn`.
    *
    * The quote is one simulation at one block: the router re-plans the split on
@@ -359,7 +365,11 @@ export class PropAmmRouter {
           },
         ],
         validation: false,
-        blockTag: "latest",
+        // eth_simulateV1 rejects a simulated block number at or below its base
+        // block, so `latest` fails once the node has imported Titan's block.
+        ...(blockNumber !== undefined
+          ? { blockNumber: blockNumber - 1n }
+          : { blockTag: "latest" as const }),
       });
     } catch (error) {
       if (isUnsupportedMethod(error)) {
@@ -469,12 +479,22 @@ export class PropAmmRouter {
   /**
    * Wait until a swap transaction is mined and decode its outcome from the
    * router's `Swapped` (and, when present, `FrontendFeeCharged`) events.
-   * Throws if the transaction reverted or emitted no `Swapped` event.
+   * Throws if the transaction reverted or emitted no `Swapped` event, and for
+   * a split swap (use `waitForSplitSwap`): one that calls the router's split
+   * entrypoints directly, or any transaction with several router `Swapped`
+   * events. A one-leg split sent through another contract cannot be told
+   * apart from a regular swap, and with a fee its `amountOut` is then gross.
    */
   async waitForSwap(hash: Hash): Promise<SwapResult> {
     const receipt = await this.client.waitForTransaction(hash);
     if (receipt.status !== "success") {
       throw new Error(`swap transaction ${hash} reverted`);
+    }
+
+    const tx = await this.client.publicClient.getTransaction({ hash });
+    const selector = tx.input.slice(0, 10).toLowerCase() as Hex;
+    if (tx.to && isAddressEqual(tx.to, this.address) && SPLIT_SWAP_SIGHASHES.includes(selector)) {
+      throw splitSwapError(hash, `calls a split swap entrypoint (${selector}) on ${this.address}`);
     }
 
     const routerLogs = receipt.logs.filter((log) => isAddressEqual(log.address, this.address));
@@ -489,10 +509,7 @@ export class PropAmmRouter {
       throw new Error(`transaction ${hash} emitted no Swapped event from ${this.address}`);
     }
     if (swaps.length > 1) {
-      throw new Error(
-        `transaction ${hash} emitted ${swaps.length} Swapped events from ${this.address}; ` +
-          "it is a split swap, decode it with waitForSplitSwap",
-      );
+      throw splitSwapError(hash, `emitted ${swaps.length} Swapped events from ${this.address}`);
     }
 
     const [feeCharged] = parseEventLogs({
@@ -748,6 +765,12 @@ export class PropAmmRouter {
   }
 }
 
+function splitSwapError(hash: Hash, detail: string): Error {
+  return new Error(
+    `transaction ${hash} ${detail}; it is a split swap, decode it with waitForSplitSwap`,
+  );
+}
+
 /** True when the node rejected the RPC method itself as unknown or unsupported. */
 function isUnsupportedMethod(error: unknown): boolean {
   return (
@@ -852,6 +875,11 @@ const QUOTE_SELECTORS = {
 
 /** Split swap selectors (plain / frontend-fee). */
 const SPLIT_SELECTORS = { plain: "swapSplitV1", withFee: "swapSplitWithFeeV1" } as const;
+
+/** 4-byte function selectors of the split swap entrypoints, lowercased. */
+const SPLIT_SWAP_SIGHASHES: readonly Hex[] = Object.values(SPLIT_SELECTORS).map((name) =>
+  toFunctionSelector(getAbiItem({ abi: propAmmRouterAbi, name }) as AbiFunction),
+);
 
 /** How far past the simulated block time `quoteSplit` sets the swap deadline, in seconds. */
 const SPLIT_QUOTE_DEADLINE_SECS = 3600;

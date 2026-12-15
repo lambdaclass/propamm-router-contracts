@@ -16,8 +16,10 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
 - `PropAmmRouter.quoteSplit`, which simulates a split swap with
   `eth_simulateV1` under the same state and block overrides `quote` uses and
   returns `SplitQuote` (net `amountOut`, legs, `gasUsed`, pinned
-  `blockNumber`). The simulated account must hold `amountIn` of `tokenIn`;
-  RPCs without `eth_simulateV1` fail with a specific error.
+  `blockNumber`). With overrides the simulation builds on the parent of the
+  snapshot's block, otherwise on `latest`. The simulated account must hold
+  `amountIn` of `tokenIn`; RPCs without `eth_simulateV1` fail with a specific
+  error.
 - `isSplitAvailable()` and `maxSplitVenues()` views, and `gasLimitForSplit`.
 - `swapSplitV1: 6,000,000` and `swapSplitWithFeeV1: 6,200,000` in
   `GAS_LIMIT_BY_FUNCTION`.
@@ -31,9 +33,12 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
 
 ### Changed
 
-- `waitForSwap` now throws when the receipt carries more than one router
-  `Swapped` event (a split swap), pointing to `waitForSplitSwap`, instead of
-  reporting the first leg as the whole swap.
+- `waitForSwap` now rejects split swaps, pointing to `waitForSplitSwap`,
+  instead of reporting the first leg as the whole swap: it throws when the
+  transaction calls `swapSplitV1` / `swapSplitWithFeeV1` on the router
+  directly, or when the receipt carries more than one router `Swapped` event.
+  It now also fetches the transaction (one extra RPC call). A one-leg split
+  sent through another contract still cannot be detected.
 
 ## [1.13.1] - 2026-12-02
 
