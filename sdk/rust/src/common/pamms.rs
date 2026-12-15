@@ -8,19 +8,21 @@ pub const KIPSELI: Address = H160(hex!("71e790dd841c8A9061487cb3E78C288E75cE0B3d
 pub const TEMPEST: Address = H160(hex!("00000003f1ec2379e79F58E12EC6C4F51Ee92149"));
 pub const TAURUSFI: Address = H160(hex!("20861433D9119B866EEB398cb1ad46652A3cF953"));
 pub const METRIC: Address = H160(hex!("99Ab7c1C5eab47801F7937075998527a550fbA8a"));
-pub const EL_ZORRO: Address = H160(hex!("CF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3"));
+pub const EL_ZORRO: Address = H160(hex!("79D282a9e14a9ed1F30F458f9529822448d09B01"));
 pub const STELAXIS: Address = H160(hex!("77047Af6CD8f7f84d96A020a2833d24916b75FDE"));
 pub const GOLIATH: Address = H160(hex!("4367985A63063fc970b009c6E599e9225181f551"));
 pub const KALIBER: Address = H160(hex!("b8D4E06E3038B07B4376ba3020EABCE69F673463"));
-pub const WILBRR: Address = H160(hex!("6E27bB694393840e253262361B79187d4899e9CF"));
+pub const WILBRR: Address = H160(hex!("5f4Ae506d1Ae7531544D7F6c6548aD598176C685"));
 pub const JOLT: Address = H160(hex!("c72F21E158B62658fdCb745D786A43A205030f3c"));
+pub const BLOCKZEN: Address = H160(hex!("C96F780a5d0E16AeD2F83b5A7fd043C5Edf07Ce0"));
+pub const BLAZAR: Address = H160(hex!("B405eFF42177073Ec145515E67E1ADCA8144C44C"));
 
 /// Curated propAMM name → venue address mapping, for the `venues` option of
 /// quotes and swaps.
 ///
 /// The Uniswap V3 fallback is intentionally absent: its address is router
 /// configuration, read it via `PropAmmRouter::fallback_swap_router`.
-pub const PAMMS: [(&str, Address); 12] = [
+pub const PAMMS: [(&str, Address); 14] = [
     ("fermi", FERMI),
     ("bebop", BEBOP),
     ("kipseli", KIPSELI),
@@ -33,6 +35,8 @@ pub const PAMMS: [(&str, Address); 12] = [
     ("kaliber", KALIBER),
     ("wilbrr", WILBRR),
     ("jolt", JOLT),
+    ("blockzen", BLOCKZEN),
+    ("blazar", BLAZAR),
 ];
 
 /// Titan publishes each maker's data under the maker's quote address, which for
@@ -201,7 +205,7 @@ mod tests {
     /// individual constants and carry no duplicates.
     #[test]
     fn pamms_is_consistent() {
-        assert_eq!(PAMMS.len(), 12);
+        assert_eq!(PAMMS.len(), 14);
         for (name, address) in PAMMS {
             assert_ne!(address, Address::zero(), "{name} is the zero address");
             assert_eq!(

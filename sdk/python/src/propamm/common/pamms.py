@@ -11,12 +11,14 @@ KIPSELI: ChecksumAddress = to_checksum_address("0x71e790dd841c8A9061487cb3E78C28
 TEMPEST: ChecksumAddress = to_checksum_address("0x00000003f1ec2379e79F58E12EC6C4F51Ee92149")
 TAURUSFI: ChecksumAddress = to_checksum_address("0x20861433D9119B866EEB398cb1ad46652A3cF953")
 METRIC: ChecksumAddress = to_checksum_address("0x99Ab7c1C5eab47801F7937075998527a550fbA8a")
-EL_ZORRO: ChecksumAddress = to_checksum_address("0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3")
+EL_ZORRO: ChecksumAddress = to_checksum_address("0x79D282a9e14a9ed1F30F458f9529822448d09B01")
 STELAXIS: ChecksumAddress = to_checksum_address("0x77047Af6CD8f7f84d96A020a2833d24916b75FDE")
 GOLIATH: ChecksumAddress = to_checksum_address("0x4367985A63063fc970b009c6E599e9225181f551")
 KALIBER: ChecksumAddress = to_checksum_address("0xb8D4E06E3038B07B4376ba3020EABCE69F673463")
-WILBRR: ChecksumAddress = to_checksum_address("0x6E27bB694393840e253262361B79187d4899e9CF")
+WILBRR: ChecksumAddress = to_checksum_address("0x5f4Ae506d1Ae7531544D7F6c6548aD598176C685")
 JOLT: ChecksumAddress = to_checksum_address("0xc72F21E158B62658fdCb745D786A43A205030f3c")
+BLOCKZEN: ChecksumAddress = to_checksum_address("0xC96F780a5d0E16AeD2F83b5A7fd043C5Edf07Ce0")
+BLAZAR: ChecksumAddress = to_checksum_address("0xB405eFF42177073Ec145515E67E1ADCA8144C44C")
 
 #: Curated propAMM name -> venue address mapping, for the ``venues`` option of
 #: quotes and swaps.
@@ -36,6 +38,8 @@ PAMMS: dict[str, ChecksumAddress] = {
     "kaliber": KALIBER,
     "wilbrr": WILBRR,
     "jolt": JOLT,
+    "blockzen": BLOCKZEN,
+    "blazar": BLAZAR,
 }
 
 #: Titan publishes each maker's data under the maker's quote address, which for
