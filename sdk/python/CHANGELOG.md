@@ -15,38 +15,47 @@ All notable changes to the Python SDK (`propamm`) are documented here.
 - `wait_for_split_swap(tx_hash)` and `swap_split_and_wait(params, opts=None)`
   return a `SplitSwapResult`. It holds every leg as a `SplitLeg`
   (`venue`, `amount_in`, gross `amount_out`) in execution order, plus
-  `amount_in` (sum of the legs), the net `amount_out` (the legs' output minus
-  the fee) and `fee` as a `FeeCharged`. It raises if the legs disagree on
-  sender, tokens or recipient, or if more than one `FrontendFeeCharged` was
-  emitted.
+  `amount_in` (sum of the legs), `amount_out` (the legs' output minus the fee,
+  as emitted) and `fee` as a `FeeCharged`. For a fee split whose output token
+  takes a cut on transfer, the recipient receives less than `amount_out`.
+  It raises unless the router's events are one split: the legs must agree on
+  sender, tokens and recipient, and at most one `FrontendFeeCharged` may
+  follow them. Several fee-less splits in one transaction cannot be told
+  apart from one split.
 - `quote_split(token_in, token_out, amount_in, opts=None)` quotes a split by
   simulating it with `eth_simulateV1`. It approves the router (ERC-20 input),
   then swaps from `SplitQuoteOptions.account`, which defaults to the signer and
   must hold `amount_in`. The simulation uses the same Titan state and block
   overrides as `quote`, on top of the parent of the overrides' block. It
-  returns a `SplitQuote` (`amount_out`, `legs`, `gas_used`, `block_number`).
-  Reverts surface as the router's named `RevertError`. An RPC without
-  `eth_simulateV1` raises a `ClientError` that says so.
-- `ContractClient.simulate(calls, *, sender, ...)` (one `eth_simulateV1`
-  block, returning a `SimulatedCall` per call) and
-  `ContractClient.get_transaction(tx_hash)`.
+  returns a `SplitQuote` (`amount_out`, `legs`, `gas_used`, `block_number`);
+  `amount_out` is the swap's return value.
+  - Reverts surface as the router's named `RevertError`. A failing or `false`
+    approval raises a `RevertError` naming the step.
+  - The result must be the requested trade (sender, tokens, recipient, total
+    input, fee, simulated block), and the return value at most the legs'
+    output minus the fee; otherwise it raises a `ClientError`.
+  - An RPC without `eth_simulateV1` raises a `ClientError` that says so.
+- `ContractClient.simulate(calls, *, sender, ...)`, which runs one
+  `eth_simulateV1` block and returns a `SimulatedBlock` (its `number` and a
+  `SimulatedCall` per call).
 - `is_split_available()` and `max_split_venues()` views.
 - `gas_limit_for_split(opts=None)`, plus `swapSplitV1` (7,400,000) and
   `swapSplitWithFeeV1` (7,500,000) in `GAS_LIMIT_BY_FUNCTION`. They cover
-  splits up to about $1M; larger orders need an explicit `gas_limit`.
+  USDC↔WETH splits up to about $1M against the 14-venue whitelist; larger
+  orders need an explicit `gas_limit`, and a split above EIP-7825's
+  16,777,216-gas transaction cap cannot execute.
 
 ### Changed
 
 - **`wait_for_swap` refuses split swaps** with an `InvalidInputError` that
-  points to `wait_for_split_swap`. It catches two cases: a receipt with more
-  than one router `Swapped` event (a split, or several swaps in one
-  transaction), and a transaction that calls
-  `swapSplitV1` / `swapSplitWithFeeV1` on the router directly. Previously it
-  reported the first leg as the whole swap. A one-leg split with a fee would
-  also have reported the gross amount as `amount_out`. `wait_for_swap` now
-  also fetches the transaction (one extra RPC call); `swap_and_wait` does not,
-  since it knows which function it sent. A one-leg split routed through
-  another contract still cannot be told apart from a plain swap.
+  points to `wait_for_split_swap`, using only the router's logs in order. It
+  refuses a receipt with more than one router `Swapped` event (a split, or
+  several swaps in one transaction), and one whose `FrontendFeeCharged`
+  follows its `Swapped`. That second case is a one-leg split with a fee; a
+  regular fee swap charges its fee first. Previously it reported the first
+  leg as the whole swap, and a one-leg fee split's gross amount as
+  `amount_out`. A one-leg split without a fee still decodes, correctly, as a
+  regular swap.
 
 ## [1.12.1] - 2026-12-02
 

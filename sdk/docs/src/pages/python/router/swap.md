@@ -149,11 +149,14 @@ skim. A transaction is only charged for the gas it uses, but the sender's
 balance must cover the limit times the max fee per gas.
 
 The split row is not such a bound: split planning gas grows with the order
-size, so no fixed limit covers every order. It covers splits up to about $1M
-(the most a $1M USDC↔WETH split needed, in repeated runs against the live
-whitelist, was about 6.3M gas); a $2.5M split took between 7.7M and 23M. For
-larger orders set `SplitSwapOptions.gas_limit`. In those runs, a split given less gas than it needed
-reverted rather than filling differently.
+size and with the whitelist, so no fixed limit covers every order. It was
+sampled on USDC↔WETH against the live 14-venue whitelist and covers splits up
+to about $1M (the most a $1M split needed was about 6.3M gas). A $2.5M split
+needed 7.7M–23.2M (median 10.4M), so for larger orders set
+`SplitSwapOptions.gas_limit`. EIP-7825 caps any transaction at 16,777,216 gas,
+so a split that needs more cannot execute at all: size the order down or use
+`swap`. In those runs, a split given less gas than it needed reverted rather
+than filling differently.
 
 Pass [`SwapOptions.gas_limit`](/python/types#swapoptions) to override the
 default for a call (`SplitSwapOptions.gas_limit` for `swap_split`).
@@ -181,6 +184,7 @@ async def swap_split_and_wait(
 from propamm import FrontendFee, SplitQuoteOptions, SplitSwapOptions, SwapParams
 from propamm.common.helpers import apply_slippage, deadline_in
 from propamm.common.tokens import USDC, WETH
+from config import account, client, router
 
 amount_in = 50_000 * 10**6
 fee = FrontendFee(bps=10, recipient="0x...")
@@ -189,7 +193,8 @@ quote = await router.quote_split(
     USDC, WETH, amount_in, SplitQuoteOptions(account=account.address, frontend_fee=fee)
 )
 
-await router.approve(USDC, amount_in)
+# The split pulls USDC when it executes, so wait for the approval to land first.
+await client.wait_for_transaction(await router.approve(USDC, amount_in))
 result = await router.swap_split_and_wait(
     SwapParams(
         token_in=USDC,
@@ -215,8 +220,11 @@ takes only `frontend_fee` (sent as `swapSplitWithFeeV1`, validated like
 execution order, with the Uniswap remainder (if any) last. Its venue is the
 fallback router address. [`wait_for_split_swap`](/python/router/wait_for_swap#wait-for-split-swap)
 decodes these into a [`SplitSwapResult`](/python/types#splitswapresult). Each
-leg's `amount_out` is **gross** of the frontend fee. The result's `amount_out`
-is the **net** amount delivered: the sum of the legs' output minus `fee.amount`.
+leg's `amount_out` is **gross** of the frontend fee, and the fee is charged once,
+after the legs. The result's `amount_out` is the sum of the legs' output minus
+`fee.amount`, as emitted. That is what the recipient receives, except for a fee
+split whose output token takes a cut on transfer: the router measures the
+smaller delivered amount but does not emit it.
 
 **Set `amount_out_min` tight.** It bounds the *total* (net) output and is the
 only protection a split has. A [`quote_split`](/python/router/quote#quote-split)
@@ -229,4 +237,5 @@ common case, the merged slice is exposed to MEV. The contract's own note says
 
 **Availability.** Both split entrypoints revert `TooManyVenues` once the
 whitelist exceeds `max_split_venues()`. Check
-[`is_split_available()`](/python/router/views#is-split-available) first.
+[`is_split_available()`](/python/router/views#is-split-available) first; it
+does not cover a paused router, where both revert `EnforcedPause()`.

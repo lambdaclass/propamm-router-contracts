@@ -22,7 +22,7 @@ from hexbytes import HexBytes
 
 from propamm.client import GAS_LIMIT_BY_FUNCTION, ContractClient
 from propamm.common.pamms import KALIBER
-from propamm.common.tokens import ETH_SENTINEL, USDC, WETH
+from propamm.common.tokens import ETH_SENTINEL, USDC, USDT, WETH
 from propamm.error import (
     ClientError,
     InvalidInputError,
@@ -45,6 +45,7 @@ from propamm.router import (
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "split_simulate.json").read_text())
 PLAIN = FIXTURES["plain"]
 WITH_FEE = FIXTURES["with_fee"]
+ETH_IN = FIXTURES["eth_in"]
 
 ROUTER = to_checksum_address(PLAIN["router"])
 SENDER = to_checksum_address(PLAIN["sender"])
@@ -76,6 +77,7 @@ SNAPSHOT = OverridesSnapshot(
 
 SWAP_TYPES = ["address", "address", "uint256", "uint256", "address", "uint256"]
 FEE_TOPIC = "0x20b4490159bccc78b6f4aa46794ca098a2402162c9aefbb7c09adf3fa16aff5f"
+SWAPPED_TOPIC = "0xfc01a2d4af46d04923f77211f1c96af350517eee1a9fc8fd3e7e1a8b78bab17f"
 
 
 class StaticSource(OverridesSource):
@@ -106,12 +108,8 @@ def _router(response=None, *, snapshot=SNAPSHOT, signer=None):
     return PropAmmRouter(client, ROUTER, overrides=StaticSource(snapshot)), provider
 
 
-def _simulated(*calls: dict) -> dict:
-    return {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": [{"number": hex(BLOCK_NUMBER), "calls": list(calls)}],
-    }
+def _simulated(*calls: dict, number: int = BLOCK_NUMBER) -> dict:
+    return {"jsonrpc": "2.0", "id": 1, "result": [{"number": hex(number), "calls": list(calls)}]}
 
 
 def _erc20_response(fixture: dict) -> dict:
@@ -146,33 +144,13 @@ def _receipt(logs: list[dict], status: int = 1) -> dict:
     }
 
 
-def _tx(function: str, to: str = ROUTER) -> dict:
-    """A mined transaction calling ``function`` (only the selector matters)."""
-    return {
-        "to": to,
-        "input": HexBytes(function_signature_to_4byte_selector(function) + b"\0" * 32),
-    }
-
-
-SWAP_V1 = "swapV1(address,address,uint256,uint256,address,uint256)"
-SWAP_WITH_FEE_V1 = "swapWithFeeV1(address,address,uint256,uint256,address,uint256,(uint16,address))"
-SPLIT_V1 = "swapSplitV1(address,address,uint256,uint256,address,uint256)"
-SPLIT_WITH_FEE_V1 = (
-    "swapSplitWithFeeV1(address,address,uint256,uint256,address,uint256,(uint16,address))"
-)
-
-
-def _waiting_router(receipt: dict, tx: dict | None = None) -> PropAmmRouter:
+def _waiting_router(receipt: dict) -> PropAmmRouter:
     router, _ = _router()
 
     async def wait_for_transaction(tx_hash):
         return receipt
 
-    async def get_transaction(tx_hash):
-        return tx if tx is not None else _tx(SPLIT_WITH_FEE_V1)
-
     router.client.wait_for_transaction = wait_for_transaction
-    router.client.get_transaction = get_transaction
     return router
 
 
@@ -190,11 +168,10 @@ def _with_topic(log: dict, index: int, topic: str) -> dict:
 
 
 def _router_swapped_indexes(logs: list[dict]) -> list[int]:
-    swapped_topic = "0xfc01a2d4af46d04923f77211f1c96af350517eee1a9fc8fd3e7e1a8b78bab17f"
     return [
         i
         for i, log in enumerate(logs)
-        if log["address"].lower() == ROUTER.lower() and log["topics"][0] == swapped_topic
+        if log["address"].lower() == ROUTER.lower() and log["topics"][0] == SWAPPED_TOPIC
     ]
 
 
@@ -208,10 +185,15 @@ def _router_swapped_indexes(logs: list[dict]) -> list[int]:
 def test_split_logs_decode_into_ordered_legs_and_fee(name, fee):
     fixture = FIXTURES[name]
     router, _ = _router()
-    legs, recipient, charged = router._split_outcome(fixture["call"]["logs"])
+    legs, shared, charged = router._split_outcome(fixture["call"]["logs"])
 
     assert legs == EXPECTED_LEGS
-    assert recipient == SENDER
+    assert (shared["sender"], shared["tokenIn"], shared["tokenOut"], shared["recipient"]) == (
+        SENDER.lower(),
+        USDC.lower(),
+        WETH.lower(),
+        SENDER.lower(),
+    )
     assert charged == fee
     assert sum(leg.amount_in for leg in legs) == fixture["amount_in"] == AMOUNT_IN
     net = sum(leg.amount_out for leg in legs) - (charged.amount if charged else 0)
@@ -259,6 +241,58 @@ def test_split_logs_refuse_two_fee_events():
         router._split_outcome([*logs, fee_log])
 
 
+def _one_leg_logs(fixture: dict) -> list[dict]:
+    """``fixture``'s logs without its second (Uniswap) leg."""
+    logs = fixture["call"]["logs"]
+    second_leg = _router_swapped_indexes(logs)[1]
+    return logs[:second_leg] + logs[second_leg + 1 :]
+
+
+def _regular_fee_swap_logs() -> list[dict]:
+    """The one-leg fee logs reordered as a regular fee swap emits them: fee, then Swapped."""
+    logs = _one_leg_logs(WITH_FEE)
+    [fee_index] = [i for i, log in enumerate(logs) if log["topics"][0] == FEE_TOPIC]
+    [swapped_index] = _router_swapped_indexes(logs)
+    reordered = [log for i, log in enumerate(logs) if i != fee_index]
+    reordered.insert(swapped_index, logs[fee_index])
+    return reordered
+
+
+def test_split_logs_refuse_a_fee_charged_before_a_swapped():
+    router, _ = _router()
+
+    with pytest.raises(InvalidInputError, match="precedes a Swapped"):
+        router._split_outcome(_regular_fee_swap_logs())
+
+
+def test_split_logs_refuse_two_splits_in_one_transaction():
+    logs = WITH_FEE["call"]["logs"]
+    router, _ = _router()
+
+    with pytest.raises(InvalidInputError, match="FrontendFeeCharged"):
+        router._split_outcome([*logs, *logs])
+
+
+def _malformed(logs: list[dict], topic0: str) -> list[dict]:
+    """``logs`` with the router log of ``topic0`` cut to half a data word."""
+    return [
+        {**log, "data": log["data"][: 2 + 32]}
+        if log["address"].lower() == ROUTER.lower() and log["topics"][0] == topic0
+        else log
+        for log in logs
+    ]
+
+
+@pytest.mark.parametrize(
+    ("topic0", "event"), [(SWAPPED_TOPIC, "Swapped"), (FEE_TOPIC, "FrontendFeeCharged")]
+)
+def test_split_logs_refuse_a_malformed_router_event(topic0, event):
+    router, _ = _router()
+
+    with pytest.raises(ClientError, match=f"malformed {event} log"):
+        router._split_outcome(_malformed(WITH_FEE["call"]["logs"], topic0))
+
+
 # ------ quote_split ------
 
 
@@ -303,22 +337,28 @@ async def test_quote_split_simulates_approvals_then_the_swap(name, fee, amount_o
 
 
 async def test_quote_split_eth_input_sends_only_the_swap_with_value():
-    amount_in = 10**18
-    router, provider = _router(_simulated(PLAIN["call"]))
+    holder = to_checksum_address(ETH_IN["sender"])
+    router, provider = _router(_simulated(ETH_IN["call"]))
 
-    await router.quote_split(ETH_SENTINEL, USDC, amount_in, SplitQuoteOptions(account=SENDER))
+    quote = await router.quote_split(
+        ETH_SENTINEL, USDC, ETH_IN["amount_in"], SplitQuoteOptions(account=holder)
+    )
 
+    assert quote.amount_out == 1_406_716_612
+    assert quote.legs == [
+        SplitLeg(venue=UNISWAP_FALLBACK, amount_in=10**18, amount_out=1_406_716_612)
+    ]
     [(_, [payload, _])] = provider.requests
     [swap] = payload["blockStateCalls"][0]["calls"]
     assert swap["to"] == ROUTER
-    assert swap["from"] == SENDER
-    assert swap["value"] == hex(amount_in)
+    assert swap["from"] == holder
+    assert swap["value"] == hex(10**18)
     assert _swap_args(swap["data"]) == [
         ETH_SENTINEL.lower(),
         USDC.lower(),
-        amount_in,
+        10**18,
         0,
-        SENDER.lower(),
+        holder.lower(),
         BLOCK_TIME + 3600,
     ]
 
@@ -425,15 +465,134 @@ async def test_quote_split_rejects_undecodable_return_data():
         await router.quote_split(USDC, WETH, AMOUNT_IN, SplitQuoteOptions(account=SENDER))
 
 
-@pytest.mark.parametrize("name", ["plain", "with_fee"])
-async def test_quote_split_rejects_a_return_value_its_legs_do_not_add_up_to(name):
-    fixture = FIXTURES[name]
-    off_by_one = "0x" + format(int(fixture["call"]["returnData"], 16) + 1, "064x")
-    swap = {**fixture["call"], "returnData": off_by_one}
+def _with_return(fixture: dict, value: int) -> dict:
+    return {**fixture["call"], "returnData": "0x" + format(value, "064x")}
+
+
+@pytest.mark.parametrize(
+    ("name", "fee", "net"),
+    [
+        ("plain", None, PLAIN_AMOUNT_OUT),
+        ("with_fee", FrontendFee(bps=10, recipient=FEE_RECIPIENT), WITH_FEE_AMOUNT_OUT),
+    ],
+)
+async def test_quote_split_reports_a_return_value_below_the_legs_net(name, fee, net):
+    """An output token that takes a cut on transfer delivers less than the legs net."""
+    swap = _with_return(FIXTURES[name], net - 5)
     router, _ = _router(_simulated(FIXTURES["approve_ok"], FIXTURES["approve_ok"], swap))
 
-    with pytest.raises(ClientError, match="but its legs net"):
+    quote = await router.quote_split(
+        USDC, WETH, AMOUNT_IN, SplitQuoteOptions(account=SENDER, frontend_fee=fee)
+    )
+
+    assert quote.amount_out == net - 5
+
+
+@pytest.mark.parametrize(
+    ("name", "fee", "net"),
+    [
+        ("plain", None, PLAIN_AMOUNT_OUT),
+        ("with_fee", FrontendFee(bps=10, recipient=FEE_RECIPIENT), WITH_FEE_AMOUNT_OUT),
+    ],
+)
+async def test_quote_split_rejects_a_return_value_above_the_legs_net(name, fee, net):
+    swap = _with_return(FIXTURES[name], net + 1)
+    router, _ = _router(_simulated(FIXTURES["approve_ok"], FIXTURES["approve_ok"], swap))
+
+    with pytest.raises(ClientError, match="more than its legs net"):
+        await router.quote_split(
+            USDC, WETH, AMOUNT_IN, SplitQuoteOptions(account=SENDER, frontend_fee=fee)
+        )
+
+
+OTHER_ACCOUNT = to_checksum_address("0x" + "be" * 20)
+OTHER_FEE = FrontendFee(bps=10, recipient=OTHER_ACCOUNT)
+MY_FEE = FrontendFee(bps=10, recipient=FEE_RECIPIENT)
+
+
+@pytest.mark.parametrize(
+    ("request_args", "fixture", "match"),
+    [
+        ((ETH_SENTINEL, USDC, AMOUNT_IN, SENDER, None), "plain", "not the requested trade"),
+        ((USDC, USDT, AMOUNT_IN, SENDER, None), "plain", "not the requested trade"),
+        ((USDC, WETH, AMOUNT_IN, OTHER_ACCOUNT, None), "plain", "not the requested trade"),
+        ((USDC, WETH, AMOUNT_IN + 1, SENDER, None), "plain", "legs sell"),
+        ((USDC, WETH, AMOUNT_IN, SENDER, MY_FEE), "plain", "fee"),
+        ((USDC, WETH, AMOUNT_IN, SENDER, None), "with_fee", "fee"),
+        ((USDC, WETH, AMOUNT_IN, SENDER, OTHER_FEE), "with_fee", "fee"),
+    ],
+    ids=[
+        "token_in",
+        "token_out",
+        "account",
+        "amount_in",
+        "fee-requested-none-charged",
+        "fee-charged-none-requested",
+        "fee-recipient",
+    ],
+)
+async def test_quote_split_rejects_a_simulation_of_another_trade(request_args, fixture, match):
+    token_in, token_out, amount_in, account, fee = request_args
+    calls = [FIXTURES[fixture]["call"]]
+    if token_in != ETH_SENTINEL:
+        calls = [FIXTURES["approve_ok"], FIXTURES["approve_ok"], *calls]
+    router, _ = _router(_simulated(*calls))
+
+    with pytest.raises(ClientError, match=match):
+        await router.quote_split(
+            token_in, token_out, amount_in, SplitQuoteOptions(account=account, frontend_fee=fee)
+        )
+
+
+async def test_quote_split_rejects_two_splits_in_one_simulated_call():
+    logs = PLAIN["call"]["logs"]
+    swap = {**PLAIN["call"], "logs": [*logs, *logs]}
+    router, _ = _router(_simulated(FIXTURES["approve_ok"], FIXTURES["approve_ok"], swap))
+
+    with pytest.raises(ClientError, match="legs sell"):
         await router.quote_split(USDC, WETH, AMOUNT_IN, SplitQuoteOptions(account=SENDER))
+
+
+async def test_quote_split_rejects_a_simulation_of_another_block():
+    approved = [FIXTURES["approve_ok"], FIXTURES["approve_ok"]]
+    router, _ = _router(_simulated(*approved, PLAIN["call"], number=BLOCK_NUMBER + 1))
+
+    with pytest.raises(ClientError, match="not the requested"):
+        await router.quote_split(USDC, WETH, AMOUNT_IN, SplitQuoteOptions(account=SENDER))
+
+
+APPROVE_FALSE = {**FIXTURES["approve_ok"], "returnData": "0x" + "00" * 32}
+APPROVE_EMPTY = {**FIXTURES["approve_ok"], "returnData": "0x"}
+
+
+@pytest.mark.parametrize(
+    ("reset", "approve", "match"),
+    [
+        (FIXTURES["reverted_swap"], FIXTURES["approve_ok"], r"approve\(router, 0\) reverted"),
+        (
+            FIXTURES["approve_ok"],
+            FIXTURES["reverted_swap"],
+            r"approve\(router, 50000000000\) reverted",
+        ),
+        (APPROVE_FALSE, FIXTURES["approve_ok"], r"approve\(router, 0\) returned 0x0+, not true"),
+        (FIXTURES["approve_ok"], APPROVE_FALSE, r"approve\(router, 50000000000\) returned"),
+    ],
+    ids=["reset-reverts", "approve-reverts", "reset-false", "approve-false"],
+)
+async def test_quote_split_requires_both_approvals_to_succeed(reset, approve, match):
+    router, _ = _router(_simulated(reset, approve, PLAIN["call"]))
+
+    with pytest.raises(RevertError, match=match):
+        await router.quote_split(USDC, WETH, AMOUNT_IN, SplitQuoteOptions(account=SENDER))
+
+
+async def test_quote_split_accepts_an_approve_that_returns_nothing():
+    """USDT's approve returns no data."""
+    router, _ = _router(_simulated(APPROVE_EMPTY, APPROVE_EMPTY, PLAIN["call"]))
+
+    quote = await router.quote_split(USDC, WETH, AMOUNT_IN, SplitQuoteOptions(account=SENDER))
+
+    assert quote.amount_out == PLAIN_AMOUNT_OUT
 
 
 async def test_quote_split_needs_an_account():
@@ -461,11 +620,14 @@ def _sending_router():
     sent = []
 
     async def send(function, value=None, gas_limit=None):
-        sent.append((function.fn_name, function.args, value, gas_limit))
+        sent.append((function.fn_name, function._encode_transaction_data(), value, gas_limit))
         return "0xhash"
 
     router.client.send = send
     return router, sent
+
+
+AMOUNT_OUT_MIN = 35_123_456_789_000_000_000
 
 
 def _params(token_in: str = USDC) -> SwapParams:
@@ -473,10 +635,16 @@ def _params(token_in: str = USDC) -> SwapParams:
         token_in=token_in,
         token_out=WETH,
         amount_in=AMOUNT_IN,
-        amount_out_min=1,
+        amount_out_min=AMOUNT_OUT_MIN,
         recipient=SENDER,
         deadline=2_000_000_000,
     )
+
+
+def _sent_args(calldata: str, signature: str, types: list[str]) -> list:
+    raw = bytes.fromhex(calldata[2:])
+    assert raw[:4] == function_signature_to_4byte_selector(signature)
+    return list(abi_decode(types, raw[4:]))
 
 
 async def test_swap_split_sends_the_plain_split_with_its_gas_limit():
@@ -484,11 +652,13 @@ async def test_swap_split_sends_the_plain_split_with_its_gas_limit():
 
     assert await router.swap_split(_params()) == "0xhash"
 
-    [(fn_name, args, value, gas_limit)] = sent
+    [(fn_name, calldata, value, gas_limit)] = sent
     assert fn_name == "swapSplitV1"
-    assert list(args) == [USDC, WETH, AMOUNT_IN, 1, SENDER, 2_000_000_000]
+    assert _sent_args(
+        calldata, "swapSplitV1(address,address,uint256,uint256,address,uint256)", SWAP_TYPES
+    ) == [USDC.lower(), WETH.lower(), AMOUNT_IN, AMOUNT_OUT_MIN, SENDER.lower(), 2_000_000_000]
     assert value is None
-    assert gas_limit == GAS_LIMIT_BY_FUNCTION["swapSplitV1"]
+    assert gas_limit == 7_400_000
 
 
 async def test_swap_split_with_a_fee_sends_the_fee_split_with_its_gas_limit():
@@ -497,10 +667,22 @@ async def test_swap_split_with_a_fee_sends_the_fee_split_with_its_gas_limit():
 
     await router.swap_split(_params(), opts)
 
-    [(fn_name, args, _, gas_limit)] = sent
+    [(fn_name, calldata, _, gas_limit)] = sent
     assert fn_name == "swapSplitWithFeeV1"
-    assert args[-1] == (10, FEE_RECIPIENT)
-    assert gas_limit == GAS_LIMIT_BY_FUNCTION["swapSplitWithFeeV1"]
+    assert _sent_args(
+        calldata,
+        "swapSplitWithFeeV1(address,address,uint256,uint256,address,uint256,(uint16,address))",
+        [*SWAP_TYPES, "(uint16,address)"],
+    ) == [
+        USDC.lower(),
+        WETH.lower(),
+        AMOUNT_IN,
+        AMOUNT_OUT_MIN,
+        SENDER.lower(),
+        2_000_000_000,
+        (10, FEE_RECIPIENT.lower()),
+    ]
+    assert gas_limit == 7_500_000
 
 
 @pytest.mark.parametrize("fee", [None, FrontendFee(bps=10, recipient=FEE_RECIPIENT)])
@@ -526,8 +708,10 @@ def test_gas_limit_for_split_picks_the_split_entries():
     router, _ = _router()
     with_fee = SplitSwapOptions(frontend_fee=FrontendFee(bps=10, recipient=FEE_RECIPIENT))
 
-    assert router.gas_limit_for_split() == GAS_LIMIT_BY_FUNCTION["swapSplitV1"]
-    assert router.gas_limit_for_split(with_fee) == GAS_LIMIT_BY_FUNCTION["swapSplitWithFeeV1"]
+    assert router.gas_limit_for_split() == 7_400_000
+    assert router.gas_limit_for_split(with_fee) == 7_500_000
+    assert GAS_LIMIT_BY_FUNCTION["swapSplitV1"] == 7_400_000
+    assert GAS_LIMIT_BY_FUNCTION["swapSplitWithFeeV1"] == 7_500_000
 
 
 @pytest.mark.parametrize(
@@ -587,60 +771,36 @@ async def test_wait_for_split_swap_raises_without_router_swapped_logs():
         await router.wait_for_split_swap("0xabc")
 
 
+async def test_wait_for_split_swap_refuses_a_regular_fee_swap():
+    router = _waiting_router(_receipt(_regular_fee_swap_logs()))
+
+    with pytest.raises(InvalidInputError, match="precedes a Swapped"):
+        await router.wait_for_split_swap("0xabc")
+
+
 async def test_wait_for_swap_refuses_a_receipt_with_several_swapped_events():
     logs = PLAIN["call"]["logs"]
     assert len(_router_swapped_indexes(logs)) == 2
-    router = _waiting_router(_receipt(logs), _tx(SWAP_V1, to="0x" + "cd" * 20))
+    router = _waiting_router(_receipt(logs))
 
     with pytest.raises(InvalidInputError, match="wait_for_split_swap"):
         await router.wait_for_swap("0xabc")
 
 
-def _one_leg_with_fee_logs() -> list[dict]:
-    logs = WITH_FEE["call"]["logs"]
-    second_leg = _router_swapped_indexes(logs)[1]
-    return logs[:second_leg] + logs[second_leg + 1 :]
+async def test_wait_for_swap_refuses_a_one_leg_fee_split():
+    """[Swapped, FrontendFeeCharged] is a split's order, and its Swapped is gross.
 
-
-@pytest.mark.parametrize("function", [SPLIT_V1, SPLIT_WITH_FEE_V1])
-async def test_wait_for_swap_refuses_a_direct_split_call_even_with_one_leg(function):
-    router = _waiting_router(_receipt(_one_leg_with_fee_logs()), _tx(function))
+    Only the router's logs are read, so this holds however the split was called
+    (directly, or through another contract).
+    """
+    router = _waiting_router(_receipt(_one_leg_logs(WITH_FEE)))
 
     with pytest.raises(InvalidInputError, match="wait_for_split_swap"):
         await router.wait_for_swap("0xabc")
 
 
-async def test_wait_for_swap_cannot_spot_a_one_leg_split_routed_through_another_contract():
-    """Documented limitation: only direct router calls are recognised as splits."""
-    router = _waiting_router(
-        _receipt(_one_leg_with_fee_logs()), _tx(SPLIT_WITH_FEE_V1, to="0x" + "cd" * 20)
-    )
-
-    result = await router.wait_for_swap("0xabc")
-
-    assert result.amount_out == EXPECTED_LEGS[0].amount_out
-
-
-async def test_swap_and_wait_does_not_fetch_the_transaction():
-    router = _waiting_router(_receipt(_one_leg_with_fee_logs()))
-
-    async def get_transaction(tx_hash):
-        raise AssertionError("swap_and_wait knows the function it sent")
-
-    async def swap(params, opts=None):
-        return "0xabc"
-
-    router.client.get_transaction = get_transaction
-    router.swap = swap
-
-    result = await router.swap_and_wait(_params(USDC))
-
-    assert result.amount_out == EXPECTED_LEGS[0].amount_out
-    assert result.fee == FeeCharged(recipient=FEE_RECIPIENT, amount=FEE_AMOUNT)
-
-
-async def test_wait_for_swap_decodes_a_single_leg_and_its_fee():
-    router = _waiting_router(_receipt(_one_leg_with_fee_logs()), _tx(SWAP_WITH_FEE_V1))
+async def test_wait_for_swap_decodes_a_regular_fee_swap():
+    router = _waiting_router(_receipt(_regular_fee_swap_logs()))
 
     result = await router.wait_for_swap("0xabc")
 
@@ -649,3 +809,103 @@ async def test_wait_for_swap_decodes_a_single_leg_and_its_fee():
     assert result.executed_venue == KALIBER
     assert result.recipient == SENDER
     assert result.fee == FeeCharged(recipient=FEE_RECIPIENT, amount=FEE_AMOUNT)
+
+
+async def test_wait_for_swap_decodes_a_one_leg_split_without_a_fee():
+    router = _waiting_router(_receipt(_one_leg_logs(PLAIN)))
+
+    result = await router.wait_for_swap("0xabc")
+
+    first = EXPECTED_LEGS[0]
+    assert (result.amount_in, result.amount_out) == (first.amount_in, first.amount_out)
+    assert result.executed_venue == KALIBER
+    assert result.fee is None
+
+
+@pytest.mark.parametrize(
+    ("topic0", "event"), [(SWAPPED_TOPIC, "Swapped"), (FEE_TOPIC, "FrontendFeeCharged")]
+)
+async def test_wait_for_swap_refuses_a_malformed_router_event(topic0, event):
+    router = _waiting_router(_receipt(_malformed(_regular_fee_swap_logs(), topic0)))
+
+    with pytest.raises(ClientError, match=f"malformed {event} log"):
+        await router.wait_for_swap("0xabc")
+
+
+TX_HASH = "0x" + "ab" * 32
+
+
+class ReceiptProvider:
+    """Serves one receipt over JSON-RPC, as a node would; refuses every other method."""
+
+    def __init__(self, logs: list[dict]) -> None:
+        self.methods: list[str] = []
+        self.logs = logs
+
+    async def make_request(self, method: str, params: list) -> dict:
+        self.methods.append(method)
+        if method != "eth_getTransactionReceipt":
+            return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": method}}
+        block = {"blockHash": "0x" + "11" * 32, "blockNumber": hex(BLOCK_NUMBER)}
+        logs = [
+            {
+                **log,
+                **block,
+                "transactionHash": TX_HASH,
+                "transactionIndex": "0x0",
+                "logIndex": hex(i),
+                "removed": False,
+            }
+            for i, log in enumerate(self.logs)
+        ]
+        receipt = {
+            **block,
+            "transactionHash": TX_HASH,
+            "transactionIndex": "0x0",
+            "from": SENDER,
+            "to": "0x" + "cd" * 20,
+            "status": "0x1",
+            "gasUsed": "0x1",
+            "cumulativeGasUsed": "0x1",
+            "effectiveGasPrice": "0x1",
+            "contractAddress": None,
+            "logsBloom": "0x" + "00" * 256,
+            "type": "0x2",
+            "logs": logs,
+        }
+        return {"jsonrpc": "2.0", "id": 1, "result": receipt}
+
+
+def _receipt_router(logs: list[dict]) -> tuple[PropAmmRouter, ReceiptProvider]:
+    router, _ = _router()
+    provider = ReceiptProvider(logs)
+    router.client.w3.provider.make_request = provider.make_request
+
+    async def swap(params, opts=None):
+        return TX_HASH
+
+    router.swap = swap
+    return router, provider
+
+
+@pytest.mark.parametrize("call", ["wait_for_swap", "swap_and_wait"])
+async def test_wait_for_swap_reads_only_the_receipt(call):
+    """End to end through web3's receipt formatting: no eth_getTransactionByHash."""
+    router, provider = _receipt_router(_regular_fee_swap_logs())
+
+    if call == "wait_for_swap":
+        result = await router.wait_for_swap(TX_HASH)
+    else:
+        result = await router.swap_and_wait(_params())
+
+    assert result.fee == FeeCharged(recipient=FEE_RECIPIENT, amount=FEE_AMOUNT)
+    assert result.amount_out == EXPECTED_LEGS[0].amount_out
+    assert set(provider.methods) == {"eth_getTransactionReceipt"}
+
+
+async def test_wait_for_swap_refuses_a_split_from_the_receipt_alone():
+    router, provider = _receipt_router(_one_leg_logs(WITH_FEE))
+
+    with pytest.raises(InvalidInputError, match="wait_for_split_swap"):
+        await router.wait_for_swap(TX_HASH)
+    assert set(provider.methods) == {"eth_getTransactionReceipt"}

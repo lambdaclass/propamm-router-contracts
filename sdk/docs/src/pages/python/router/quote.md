@@ -142,10 +142,12 @@ for leg in quote.legs:
 ```
 
 **Returns** [`SplitQuote`](/python/types#splitquote). `amount_out` is the swap's
-return value, net of the fee when `opts.frontend_fee` is set. `legs` are the
+return value: what the recipient receives, net of the fee when
+`opts.frontend_fee` is set. For a fee split whose output token takes a cut on
+transfer, that is less than the legs' output minus the fee. `legs` are the
 router's `Swapped` events from the simulated swap, in order, with gross
-amounts. `gas_used` is the simulated swap's gas, and `block_number` is the
-overridden block number when overrides applied.
+amounts. `gas_used` is the simulated swap's gas. `block_number` is the
+simulated block's number as the node reports it, when overrides set one.
 
 How the simulation is built:
 
@@ -166,10 +168,23 @@ How the simulation is built:
   hold `amount_in` of `token_in`** (plus the ETH for an ETH-input swap).
 
 **Errors.** A reverted swap raises the router's named `RevertError` (e.g.
-`IdenticalTokens()`), the same error type as `quote`. An RPC that does not
-implement `eth_simulateV1` raises a `ClientError` saying so; ethrex is one such
-node. A response whose return value does not equal the legs' output minus the
-fee also raises a `ClientError`.
+`IdenticalTokens()`), the same error type as `quote`. Every simulated call must
+succeed: a failing approval raises a `RevertError` naming the step (for example
+`approve(router, 0)`), and so does an approval that returns `false`. An
+approval that returns no data, as USDT's does, is accepted. An RPC that does
+not implement `eth_simulateV1` raises a `ClientError` saying so; ethrex is one
+such node.
+
+The result is also checked against the request, and any mismatch raises a
+`ClientError`:
+
+- every leg's sender and recipient are `account`, and its tokens are
+  `token_in` / `token_out`;
+- the legs' inputs add up to `amount_in`;
+- a `FrontendFeeCharged` is present exactly when `opts.frontend_fee` is set,
+  paid to its recipient;
+- the return value is at most the legs' output minus the fee;
+- with overrides, the node simulated the requested block number.
 
 **A quote is one block's plan.** The router re-plans the split when the swap
 executes, so the executed legs can differ from the quoted ones.

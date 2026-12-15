@@ -65,15 +65,6 @@ def _error_table() -> dict[bytes, dict]:
 
 
 @lru_cache(maxsize=None)
-def function_selector(name: str) -> bytes:
-    """4-byte selector of the router function ``name``."""
-    for entry in filter_abi_by_type("function", ROUTER_ABI):
-        if entry["name"] == name:
-            return function_abi_to_4byte_selector(entry)
-    raise KeyError(f"router ABI has no function {name}")
-
-
-@lru_cache(maxsize=None)
 def _event_entry(name: str) -> tuple[bytes, dict]:
     """(topic0, event ABI) for the router event ``name``."""
     for entry in filter_abi_by_type("event", ROUTER_ABI):

@@ -105,10 +105,12 @@ Whether swaps are paused. Quote functions remain callable while paused.
 async def is_split_available(self) -> bool
 ```
 
-Whether [split swaps](/python/router/swap#split-swaps) can run. `False` once
-the whitelist exceeds `max_split_venues`, at which point `swapSplitV1` /
-`swapSplitWithFeeV1` revert `TooManyVenues`. Every other entrypoint is
-unaffected.
+Whether the whitelist fits [split swaps](/python/router/swap#split-swaps). It
+only compares the whitelist size with `max_split_venues`: `False` once the
+whitelist exceeds it, at which point `swapSplitV1` / `swapSplitWithFeeV1`
+revert `TooManyVenues` (every other entrypoint is unaffected). It does not
+check `paused`: while the router is paused, both split entrypoints revert
+`EnforcedPause()` regardless.
 
 ```python
 if await router.is_split_available():

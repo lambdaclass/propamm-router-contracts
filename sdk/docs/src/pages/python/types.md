@@ -179,8 +179,10 @@ class SplitSwapResult:
 
 - `hash` / `receipt` — the transaction hash and its receipt.
 - `amount_in` — sum of the legs' inputs.
-- `amount_out` — output delivered to the recipient: the legs' gross output
-  minus `fee.amount`.
+- `amount_out` — the legs' gross output minus `fee.amount`, as emitted: what
+  the recipient receives, except for a fee split whose output token takes a cut
+  on transfer (the router measures the smaller delivered amount but does not
+  emit it).
 - `legs` — every executed [`SplitLeg`](#splitleg), in execution order; the
   Uniswap remainder, if any, is last.
 - `recipient` — who received `token_out` (the same on every leg).
@@ -221,11 +223,13 @@ class SplitQuote:
 ```
 
 - `amount_out` — the simulated swap's return value: what the recipient would
-  receive, net of the fee when one is set.
+  receive, net of the fee when one is set (at most the legs' output minus the
+  fee).
 - `legs` — the [`SplitLeg`](#splitleg)s the simulation executed, in order. The
   executed swap re-plans, so its legs can differ.
 - `gas_used` — gas used by the simulated swap call.
-- `block_number` — the overridden block number, when overrides applied.
+- `block_number` — the simulated block's number as the node reported it, when
+  overrides set one.
 
 ## QuoteOptions
 

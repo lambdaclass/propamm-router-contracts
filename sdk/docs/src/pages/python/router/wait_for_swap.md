@@ -22,14 +22,18 @@ The decoded swap outcome.
 
 Raises if the transaction reverted or emitted no `Swapped` event. Split swaps
 raise an `InvalidInputError` pointing to
-[`wait_for_split_swap`](#wait-for-split-swap) instead of reporting one leg as
-the whole swap. It catches a receipt with more than one router `Swapped`
-event (which may also be several separate swaps in one transaction, such as an
-aggregator's multi-hop route), and a transaction that calls `swapSplitV1` /
-`swapSplitWithFeeV1` on the router directly (`wait_for_swap` fetches the transaction to check its
-selector, one extra RPC call that `swap_and_wait` skips). A one-leg split routed through another contract cannot be detected
-this way. It would decode as a plain swap, with the leg's gross output as
-`amount_out`.
+[`wait_for_split_swap`](#wait-for-split-swap) instead of being misreported.
+The check reads only the router's logs, in order, so it works however the
+swap was called (directly or through another contract):
+
+- More than one router `Swapped` event: a split, or several separate swaps in
+  one transaction (such as an aggregator's multi-hop route).
+- A `FrontendFeeCharged` after the `Swapped`: a one-leg split with a fee. A
+  regular fee swap charges its fee before emitting `Swapped` with the net
+  amount, while a split emits gross `Swapped` legs and charges the fee last.
+
+A one-leg split without a fee decodes correctly as a regular swap: its
+`Swapped` amount is what the recipient received.
 
 ## Parameters
 
@@ -56,10 +60,16 @@ result = await router.wait_for_split_swap(tx_hash)
 **Returns** [`SplitSwapResult`](/python/types#splitswapresult). Each router
 `Swapped` event becomes one [`SplitLeg`](/python/types#splitleg), in log order;
 `FrontendFeeCharged`, when present, becomes `fee`. `amount_in` is the sum of
-the legs' inputs. `amount_out` is the net output: the legs' gross output minus
-`fee.amount`.
+the legs' inputs. `amount_out` is the legs' gross output minus `fee.amount`, as
+emitted. For a fee split whose output token takes a cut on transfer, the
+recipient receives less: the router measures that amount but does not emit it.
 
 Raises if the transaction reverted or emitted no router `Swapped` event. It
-raises an `InvalidInputError` if the legs disagree on sender, tokens or
-recipient, or if the router emitted more than one `FrontendFeeCharged`. Either
-means the transaction holds more than one swap.
+raises an `InvalidInputError` when the router's events are not one split: legs
+that disagree on sender, tokens or recipient, a `FrontendFeeCharged` before a
+`Swapped` (a regular fee swap, or several swaps), or more than one
+`FrontendFeeCharged`.
+
+`wait_for_split_swap` expects exactly one split. Several fee-less splits in
+one transaction (for example, batched by a wallet contract) cannot be told
+apart from one split, and decode as a single split with all their legs.
