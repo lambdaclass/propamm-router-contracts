@@ -198,7 +198,7 @@ contract PropAMMRouterQuoteSplitTest is Test {
     /// @dev The caller holds nothing and approved nothing, and no leg is
     /// dispatched: every venue here mints its output on `swap`, so a
     /// dispatched leg would show in `totalSupply` and emit `Swapped`.
-    function test_quoteSplit_movesNoFundsAndNeedsNoApproval() public {
+    function test_quoteSplit_dispatchesNoLegAndNeedsNoApproval() public {
         address a = _fillable(300e18, 315e18);
         address b = _capped(500e18, 10_200);
         assertEq(tin.balanceOf(quoter), 0);

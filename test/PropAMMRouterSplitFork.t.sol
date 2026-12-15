@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.35;
 
-import {Vm} from "forge-std/Test.sol";
+import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManager.sol";
 import {IPropAMMRouter} from "../src/interfaces/IPropAMMRouter.sol";
+import {IPropAMM} from "../src/interfaces/IPropAMM.sol";
 import {PropAMMRouter} from "../src/PropAMMRouter.sol";
 import {ForkGate} from "./helpers/ForkGate.sol";
 
@@ -133,11 +134,13 @@ contract PropAMMRouterSplitForkTest is ForkGate {
     /// caveat tells off-chain callers to do with a `stateDiff`; the funding is
     /// rolled back before the swap so the swap's own pull is the only balance.
     /// The swap always runs and takes no minimum, so a quote it does not honour
-    /// fails an assertion instead of reverting. Every comparison runs first;
-    /// the test then skips if neither the quote nor the swap placed a propAMM
-    /// leg, since a pass would not have exercised the propAMM half. Assumes no
-    /// propAMM leg trades the fallback pool, which would move the remainder's
-    /// price.
+    /// fails an assertion instead of reverting. It skips, rather than fails,
+    /// when a quoted propAMM leg was dispatched and reverted live, which
+    /// `swapSplitV1` permits by absorbing the leg into Uniswap. Otherwise every
+    /// comparison runs, and it skips afterwards only if neither the quote nor
+    /// the swap placed a propAMM leg, since a pass would not have exercised the
+    /// propAMM half. Assumes no propAMM leg trades the fallback pool, which
+    /// would move the remainder's price.
     function test_quoteSplitMatchesLiveSwap() public {
         uint256 snap = vm.snapshotState();
         _setUSDCBalance(address(router), IERC20(USDC).balanceOf(address(router)) + SPLIT_AMOUNT);
@@ -145,9 +148,16 @@ contract PropAMMRouterSplitForkTest is ForkGate {
         require(vm.revertToState(snap), "revertToState failed");
 
         vm.recordLogs();
+        vm.startStateDiffRecording();
         vm.prank(taker);
         uint256 amountOut = router.swapSplitV1(USDC, WETH, SPLIT_AMOUNT, 0, taker, block.timestamp + 300);
+        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
         Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        if (_quotedLegAbsorbed(legs, logs, accesses)) {
+            vm.skip(true, "a quoted propAMM leg reverted live and was absorbed into Uniswap");
+            return;
+        }
 
         uint256 quotedPropAmmLegs;
         for (uint256 i = 0; i < legs.length; i++) {
@@ -184,6 +194,47 @@ contract PropAMMRouterSplitForkTest is ForkGate {
         if (!failed() && quotedPropAmmLegs == 0 && executedPropAmmLegs == 0) {
             vm.skip(true, "neither the live quote nor the swap placed a propAMM leg at this fork block");
         }
+    }
+
+    /// @dev True when the swap's propAMM legs are the quoted ones minus at least
+    /// one, in order and unchanged, and the swap did dispatch `swap` to every
+    /// missing leg's venue: those legs reverted live and went to Uniswap. A
+    /// quoted leg the swap never dispatched is not absorption, so it returns
+    /// false and the comparison fails.
+    function _quotedLegAbsorbed(
+        IPropAMMRouter.QuotedLeg[] memory legs,
+        Vm.Log[] memory logs,
+        Vm.AccountAccess[] memory accesses
+    ) internal view returns (bool) {
+        bool[] memory executed = new bool[](legs.length);
+        uint256 q;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length == 0 || logs[i].topics[0] != IPropAMMRouter.Swapped.selector) continue;
+            (uint256 legIn,,, address venue) = abi.decode(logs[i].data, (uint256, uint256, address, address));
+            if (venue == UNISWAP_ROUTER_02) continue;
+            while (q < legs.length && (legs[q].venue != venue || legs[q].amountIn != legIn)) q++;
+            if (q == legs.length) return false;
+            executed[q++] = true;
+        }
+
+        bool missing;
+        for (uint256 i = 0; i < legs.length; i++) {
+            if (legs[i].venue == UNISWAP_ROUTER_02 || executed[i]) continue;
+            if (!_swapDispatched(accesses, legs[i].venue)) return false;
+            missing = true;
+        }
+        return missing;
+    }
+
+    function _swapDispatched(Vm.AccountAccess[] memory accesses, address venue) internal view returns (bool) {
+        for (uint256 i = 0; i < accesses.length; i++) {
+            Vm.AccountAccess memory a = accesses[i];
+            if (
+                a.kind == VmSafe.AccountAccessKind.Call && a.account == venue && a.accessor == address(router)
+                    && a.data.length >= 4 && bytes4(a.data) == IPropAMM.swap.selector
+            ) return true;
+        }
+        return false;
     }
 
     /// @notice THE MERGE GATE. Same shape as `test_split_worstCaseProbeGas` in
