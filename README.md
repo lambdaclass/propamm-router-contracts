@@ -114,24 +114,28 @@ it is a way to retire the split, not an emergency brake; use `pause()` for that.
 
 #### Quoting a split
 
-`quoteSplitV1(tokenIn, tokenOut, amountIn)` runs the same planner `swapSplitV1` runs for
-the same arguments, in the same state, and returns the plan without moving funds. It needs
-no approval, works while the router is paused, and reverts with `ZeroAmount`,
-`AmountTooLarge`, `IdenticalTokens` or `TooManyVenues` in the same cases the swap does.
-The legs come back in execution order, propAMM legs first and the coalesced Uniswap V3
-remainder last. While every leg fills, they match the swap's `Swapped` events one to one.
+`quoteSplitV1(tokenIn, tokenOut, amountIn)` runs the planner `swapSplitV1` runs for the
+same arguments and prices each planned leg. It never pulls, sends or approves tokens, but
+venue quotes run venue code, so call it through `eth_call`. It needs no approval, works
+while the router is paused, and reverts with `ZeroAmount`, `AmountTooLarge`,
+`TooManyVenues` or `IdenticalTokens` in the same cases and order as the swap. The legs
+come back in execution order, propAMM legs first and the coalesced Uniswap V3 remainder
+last. When the swap plans the same legs and every leg fills, they match its `Swapped`
+events one to one.
 
 - A propAMM leg's `amountOut` is the floor `swapSplitV1` holds that leg to: the venue's
   probe quote, pro-rated to the leg. A leg that fills delivers at least that much. A leg
   that does not fill falls back to Uniswap V3, so the executed legs then differ from the quote.
-- The remainder's `amountOut` is one QuoterV2 quote for all of it. If QuoterV2 cannot
-  price it, the call reverts rather than return a quote that leaves the remainder out.
+- The remainder's `amountOut` is one QuoterV2 quote for the input the swap sends to
+  Uniswap V3 in one swap. If QuoterV2 cannot price it, the call reverts rather than
+  return a total that leaves the remainder out.
 
-`swapSplitV1` plans while holding the caller's input, and Kipseli prices only against the
-router's balance. Fund the router with `amountIn` of `tokenIn` through a `stateDiff`
-override (see [Kipseli quote caveat](#kipseli-quote-caveat)), or Kipseli drops out of the
-quoted plan. The quote is gross of frontend fees: `swapSplitWithFeeV1` would deliver
-`amountOut - amountOut * fee.bps / 10_000` of it to the recipient.
+`swapSplitV1` plans after pulling the caller's input, and Kipseli prices only against the
+router's balance. Give the router `amountIn` more of the token it sells (WETH when
+`tokenIn` is the ETH sentinel) through a `stateDiff` override (see
+[Kipseli quote caveat](#kipseli-quote-caveat)), or Kipseli drops out of the quoted plan.
+The quote is gross of frontend fees: `swapSplitWithFeeV1` charges `fee.bps` on the gross
+its legs actually deliver.
 
 #### Competing on size: `IPropAMMFillable`
 

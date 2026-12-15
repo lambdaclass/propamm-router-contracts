@@ -664,15 +664,17 @@ contract PropAMMRouter is
     }
 
     /// @inheritdoc IPropAMMRouter
-    /// @dev Coalesces every fallback leg into one quote, as `_executeLegs`
-    /// coalesces them into one swap.
+    /// @dev Runs its checks in `swapSplitV1`'s order, so a call that breaks
+    /// several gets the same error from both. Coalesces every fallback leg into
+    /// one quote, as `_executeLegs` coalesces them into one swap.
     function quoteSplitV1(address tokenIn, address tokenOut, uint256 amountIn)
         external
         returns (uint256 amountOut, QuotedLeg[] memory legs)
     {
         _validateSplitParams(amountIn);
+        address[] memory venueSet = _collectVenues();
         (address tokenIn_, address tokenOut_) = _resolveSplitTokens(tokenIn, tokenOut);
-        Leg[] memory plan = _planSplit(_collectVenues(), tokenIn_, tokenOut_, amountIn);
+        Leg[] memory plan = _planSplit(venueSet, tokenIn_, tokenOut_, amountIn);
 
         address fb = fallbackSwapRouter;
         QuotedLeg[] memory tmp = new QuotedLeg[](plan.length + 1);

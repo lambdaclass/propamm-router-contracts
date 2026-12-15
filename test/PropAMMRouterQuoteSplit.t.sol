@@ -142,12 +142,17 @@ contract PropAMMRouterQuoteSplitTest is Test {
     /// @dev Two propAMM legs that each fill exactly what they were probed at,
     /// plus a Uniswap remainder. Every figure is pinned, then the swap must
     /// execute exactly that plan and deliver exactly the quote, with the quote
-    /// passed as `amountOutMin`.
+    /// passed as `amountOutMin`. The remainder is the quote's last QuoterV2
+    /// call, so the recorded pair and fee tier are the remainder's.
     function test_quoteSplit_matchesSwapWithUniswapRemainder() public {
         address a = _fillable(300e18, 315e18); // 1.05
         address b = _capped(500e18, 10_200); // 1.02, probed full point reverts, half fills
+        router.setPairFee(address(tin), address(tout), 500);
 
         (uint256 quoted, IPropAMMRouter.QuotedLeg[] memory legs) = _quote(1000e18);
+        assertEq(uni.lastQuoteTokenIn(), address(tin), "remainder quoted with the wrong tokenIn");
+        assertEq(uni.lastQuoteTokenOut(), address(tout), "remainder quoted with the wrong tokenOut");
+        assertEq(uni.lastQuoteFee(), 500, "remainder quoted at the wrong fee tier");
 
         assertEq(legs.length, 3);
         _assertLeg(legs[0], a, 300e18, 315e18);
@@ -189,9 +194,9 @@ contract PropAMMRouterQuoteSplitTest is Test {
         _assertExecutedAsQuoted(legs, executed, quoted, delivered, 0);
     }
 
-    /// @dev The caller holds nothing and approved nothing, and the quote
-    /// mints, moves and emits nothing: every venue here mints its output on
-    /// `swap`, so a dispatched leg would show in `totalSupply`.
+    /// @dev The caller holds nothing and approved nothing, and no leg is
+    /// dispatched: every venue here mints its output on `swap`, so a
+    /// dispatched leg would show in `totalSupply` and emit `Swapped`.
     function test_quoteSplit_movesNoFundsAndNeedsNoApproval() public {
         address a = _fillable(300e18, 315e18);
         address b = _capped(500e18, 10_200);
@@ -242,12 +247,33 @@ contract PropAMMRouterQuoteSplitTest is Test {
         router.quoteSplitV1(WETH, ETH_SENTINEL, 1e18);
     }
 
+    function test_quoteSplit_acceptsAmountAtUint128() public {
+        uint256 max = type(uint128).max;
+        (, IPropAMMRouter.QuotedLeg[] memory legs) = router.quoteSplitV1(address(tin), address(tout), max);
+        assertEq(legs.length, 1);
+        _assertLeg(legs[0], address(uni), max, _uniOut(max));
+    }
+
     function test_quoteSplit_revertsPastVenueCap() public {
-        for (uint256 i = 0; i < 21; i++) {
+        uint256 n = router.maxSplitVenues() + 1;
+        for (uint256 i = 0; i < n; i++) {
             router.addVenue(address(uint160(0xD0000 + i)));
         }
-        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 21));
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, n));
         router.quoteSplitV1(address(tin), address(tout), 1e18);
+    }
+
+    /// @dev A call that breaks both the venue cap and the token check gets
+    /// the swap's error, so quote and swap agree on which check runs first.
+    function test_quoteSplit_checksTheCapBeforeTheTokensLikeTheSwap() public {
+        router.setMaxSplitVenues(0);
+        router.addVenue(address(0xD0000));
+
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 1));
+        router.swapSplitV1(address(tin), address(tin), 1e18, 0, recipient, block.timestamp);
+
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 1));
+        router.quoteSplitV1(address(tin), address(tin), 1e18);
     }
 
     /// @dev Reporting the priceable legs alone would understate an order whose
@@ -260,9 +286,10 @@ contract PropAMMRouterQuoteSplitTest is Test {
         router.quoteSplitV1(address(tin), address(tout), 1000e18);
     }
 
-    /// @dev With no remainder there is nothing to price on Uniswap, so a
-    /// Uniswap that prices nothing does not stop the quote.
-    function test_quoteSplit_noRemainderNeedsNoUniswapQuote() public {
+    /// @dev Uniswap reverts on every quote here, the planner's reference
+    /// quote included. With no remainder there is no Uniswap leg to price, so
+    /// the quote still succeeds.
+    function test_quoteSplit_failingUniswapDoesNotBlockAQuoteWithNoRemainder() public {
         address a = _fillable(1000e18, 1050e18);
         uni.setQuoteRevertAboveSize(0);
 
@@ -281,6 +308,7 @@ contract PropAMMRouterQuoteSplitTest is Test {
             router.quoteSplitV1(WETH, address(tout), 1000e18);
         (uint256 viaEthIn, IPropAMMRouter.QuotedLeg[] memory ethInLegs) =
             router.quoteSplitV1(ETH_SENTINEL, address(tout), 1000e18);
+        assertEq(uni.lastQuoteTokenIn(), WETH, "ETH-in remainder not quoted as WETH");
         assertEq(viaEthIn, viaWethIn);
         assertEq(abi.encode(ethInLegs), abi.encode(wethInLegs));
         assertEq(ethInLegs.length, 2);
@@ -289,6 +317,7 @@ contract PropAMMRouterQuoteSplitTest is Test {
             router.quoteSplitV1(address(tin), WETH, 1000e18);
         (uint256 viaEthOut, IPropAMMRouter.QuotedLeg[] memory ethOutLegs) =
             router.quoteSplitV1(address(tin), ETH_SENTINEL, 1000e18);
+        assertEq(uni.lastQuoteTokenOut(), WETH, "ETH-out remainder not quoted as WETH");
         assertEq(viaEthOut, viaWethOut);
         assertEq(abi.encode(ethOutLegs), abi.encode(wethOutLegs));
     }

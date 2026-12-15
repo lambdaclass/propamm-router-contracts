@@ -251,25 +251,29 @@ interface IPropAMMRouter {
         external
         returns (uint256 bestAmountOut, address bestVenue);
 
-    /// @notice Quotes `swapSplitV1`: plans the split it would plan for the same
-    /// arguments in the same state, and prices each leg, without moving funds.
-    /// @dev Not `view`; call it through `eth_call`. Takes no approval and works
-    /// while the router is paused. Reverts where `swapSplitV1` would revert
-    /// before planning (`ZeroAmount`, `AmountTooLarge`, `IdenticalTokens`,
-    /// `TooManyVenues`), and bubbles up the QuoterV2 revert if the Uniswap V3
-    /// remainder cannot be priced.
+    /// @notice Quotes `swapSplitV1`: runs its split planner for the same
+    /// arguments and prices each planned leg. Never pulls, sends or approves
+    /// tokens.
+    /// @dev Not `view`: venue quotes run arbitrary venue code, so call it
+    /// through `eth_call`. Takes no approval and works while the router is
+    /// paused. Reverts where `swapSplitV1` would revert before planning
+    /// (`ZeroAmount`, `AmountTooLarge`, `TooManyVenues`, `IdenticalTokens`,
+    /// checked in that order), and bubbles up the QuoterV2 revert if the
+    /// Uniswap V3 remainder cannot be priced.
     ///
-    /// `swapSplitV1` plans while holding the caller's `amountIn`, and some
-    /// venues price only against the router's own balance (see the README's
-    /// Kipseli quote caveat). Fund the router with `amountIn` of `tokenIn`
-    /// through a `stateDiff` override, or those venues drop out of the plan.
+    /// `swapSplitV1` plans after pulling `amountIn`, and some venues price only
+    /// against the router's own balance (see the README's Kipseli quote
+    /// caveat). Give the router `amountIn` more of the token it sells (WETH for
+    /// the ETH sentinel) through a `stateDiff` override, or those venues drop
+    /// out of the plan. A venue whose quote depends on any other effect of the
+    /// pull can still plan differently here.
     ///
-    /// The legs come back in execution order and match `swapSplitV1`'s
-    /// `Swapped` events one-to-one while every leg fills. A propAMM leg's
-    /// `amountOut` is the floor `swapSplitV1` holds it to, pro-rated from the
-    /// venue's probe quote, so a leg that fills delivers at least that much.
-    /// The Uniswap V3 remainder is one QuoterV2 quote for every input not
-    /// placed with a propAMM, which is how `swapSplitV1` executes it.
+    /// The legs come back in execution order and, when the plan is the same
+    /// and every leg fills, match `swapSplitV1`'s `Swapped` events one-to-one.
+    /// A propAMM leg's `amountOut` is the floor `swapSplitV1` holds it to,
+    /// pro-rated from the venue's probe quote. The Uniswap V3 remainder's
+    /// `amountOut` is one QuoterV2 quote for every input not placed with a
+    /// propAMM, the input `swapSplitV1` sends to Uniswap V3 in one swap.
     /// @param tokenIn The token being sold (or the ETH sentinel).
     /// @param tokenOut The token being bought (or the ETH sentinel).
     /// @param amountIn The exact input to split. Bounded to `type(uint128).max`.

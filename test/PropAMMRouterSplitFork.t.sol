@@ -132,15 +132,30 @@ contract PropAMMRouterSplitForkTest is ForkGate {
     /// @dev The quote runs with the router funded, as the README's Kipseli
     /// caveat tells off-chain callers to do with a `stateDiff`; the funding is
     /// rolled back before the swap so the swap's own pull is the only balance.
+    /// Skips when the quote places no propAMM leg: an all-Uniswap plan would
+    /// pass without exercising the propAMM half. Assumes no propAMM leg trades
+    /// the fallback pool, which would move the remainder's price. The swap
+    /// takes no minimum, so a quote it does not honour fails an assertion
+    /// below instead of reverting.
     function test_quoteSplitMatchesLiveSwap() public {
         uint256 snap = vm.snapshotState();
         _setUSDCBalance(address(router), IERC20(USDC).balanceOf(address(router)) + SPLIT_AMOUNT);
         (uint256 quoted, IPropAMMRouter.QuotedLeg[] memory legs) = router.quoteSplitV1(USDC, WETH, SPLIT_AMOUNT);
         require(vm.revertToState(snap), "revertToState failed");
 
+        uint256 propAmmLegs;
+        for (uint256 i = 0; i < legs.length; i++) {
+            if (legs[i].venue != UNISWAP_ROUTER_02) propAmmLegs++;
+        }
+        console2.log(string.concat("RESULT|quote_split_live_propamm_legs|", vm.toString(propAmmLegs)));
+        if (propAmmLegs == 0) {
+            vm.skip(true, "the live quote places no propAMM leg at this fork block");
+            return;
+        }
+
         vm.recordLogs();
         vm.prank(taker);
-        uint256 amountOut = router.swapSplitV1(USDC, WETH, SPLIT_AMOUNT, quoted, taker, block.timestamp + 300);
+        uint256 amountOut = router.swapSplitV1(USDC, WETH, SPLIT_AMOUNT, 0, taker, block.timestamp + 300);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         uint256 n;
