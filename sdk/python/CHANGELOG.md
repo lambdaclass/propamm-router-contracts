@@ -67,7 +67,8 @@ All notable changes to the Python SDK (`propamm`) are documented here.
   and `quote_split`. A router `Swapped` or `FrontendFeeCharged` log whose
   topic count or data is not exactly the event's ABI encoding (for example a
   trailing data word or an extra topic) raises a `ClientError`. `wait_for_swap`
-  used to skip such a log silently.
+  used to decode a log with a trailing data word as if it were well formed,
+  and to skip one with an extra topic silently.
 
 ## [1.12.1] - 2026-12-02
 
