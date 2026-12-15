@@ -26,9 +26,13 @@ All notable changes to the Rust SDK (`propamm`) are documented here.
   `eth_simulateV1` fail with a specific error. The quote fails unless every
   simulated call succeeded (a failed or `false` approval names its step) and
   the simulation is the requested trade: legs from and to the account, the
-  requested tokens, legs summing to `amount_in`, a fee event exactly when a
-  fee was requested (to its recipient), a return value no larger than the
-  legs' net output, and, with overrides, the requested block number.
+  requested tokens, legs summing to `amount_in`; a fee event exactly when a
+  fee was requested and does not floor to zero, to its recipient, in
+  `token_out`, paid by the account, for `floor(sum of leg outputs × bps /
+  10,000)`; a return value equal to the legs' net output (only bounded by it
+  for a fee split into an ERC-20, which returns the measured delta); and,
+  with overrides, the snapshot's block number and timestamp. While the
+  router is paused it fails with `EnforcedPause()`.
 - `is_split_available()` and `max_split_venues()` views.
 - `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` default gas
   limits. They cover USDC↔WETH splits up to about $1M over the 14-venue

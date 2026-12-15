@@ -204,7 +204,9 @@ fn fee_fixture_decodes_its_frontend_fee_charged_event() {
     let with_fee = decode_swap_logs(router_address(), &fixture_logs("with_fee")).unwrap();
     let fee = with_fee.fee.expect("FrontendFeeCharged");
     assert_eq!(fee.recipient, parse_address(DEAD).unwrap());
+    assert_eq!(fee.token, WETH);
     assert_eq!(fee.amount, U256::from(FEE_AMOUNT));
+    assert_eq!(fee.payer, sender());
 }
 
 #[test]
@@ -224,9 +226,11 @@ fn split_totals_fail_when_legs_disagree_on_the_recipient() {
 #[test]
 fn split_totals_fail_when_the_fee_exceeds_the_gross_output() {
     let mut logs = decode_swap_logs(router_address(), &fixture_logs("plain")).unwrap();
-    logs.fee = Some(FeeCharged {
+    logs.fee = Some(FeeEvent {
         recipient: parse_address(DEAD).unwrap(),
+        token: WETH,
         amount: U256::from(UNISWAP_LEG_OUT) * 2,
+        payer: sender(),
     });
     logs.swaps_before_fee = logs.swaps.len();
     assert!(matches!(split_totals(&logs), Err(Error::Abi(_))));
@@ -479,38 +483,46 @@ async fn swap_split_sends_the_split_selector_with_its_gas_limit() {
 
 #[tokio::test]
 async fn swap_split_signs_the_requested_min_output_and_recipient() {
-    let node = sending_node();
-    let client = ContractClient::connect_with_signer(&node.url, TEST_KEY).unwrap();
-    let router = PropAmmRouter::new(client, router_address());
-    let min_out = U256::from(35_000_000_000_000_000_000u128) + 12_345;
-    let recipient = Address::repeat_byte(0x7e);
-    let params = SwapParams {
-        amount_out_min: min_out,
-        recipient,
-        ..fixture_params("with_fee")
-    };
+    let selector =
+        |signature: &str| keccak_hash::keccak(signature.as_bytes()).as_bytes()[..4].to_vec();
+    for (signature, fee) in [
+        (abi::SWAP_SPLIT, None),
+        (abi::SWAP_SPLIT_WITH_FEE, Some(fixture_fee())),
+    ] {
+        let node = sending_node();
+        let client = ContractClient::connect_with_signer(&node.url, TEST_KEY).unwrap();
+        let router = PropAmmRouter::new(client, router_address());
+        let min_out = U256::from(35_000_000_000_000_000_000u128) + 12_345;
+        let recipient = Address::repeat_byte(0x7e);
+        let params = SwapParams {
+            amount_out_min: min_out,
+            recipient,
+            ..fixture_params("with_fee")
+        };
 
-    router
-        .swap_split_with(
-            &params,
-            &SplitSwapOptions {
-                frontend_fee: Some(fixture_fee()),
-                gas_limit: None,
-            },
-        )
-        .await
-        .unwrap();
+        router
+            .swap_split_with(
+                &params,
+                &SplitSwapOptions {
+                    frontend_fee: fee,
+                    gas_limit: None,
+                },
+            )
+            .await
+            .unwrap();
 
-    let sent = sent_transactions(&node);
-    let data = sent[0].data();
-    assert_eq!(word(data, 2), params.amount_in, "amountIn");
-    assert_eq!(word(data, 3), min_out, "amountOutMin");
-    assert_eq!(
-        word(data, 4),
-        U256::from_big_endian(recipient.as_bytes()),
-        "recipient"
-    );
-    assert_eq!(word(data, 5), params.deadline, "deadline");
+        let sent = sent_transactions(&node);
+        let data = sent[0].data();
+        assert_eq!(data[..4], selector(signature)[..], "{signature}");
+        assert_eq!(word(data, 2), params.amount_in, "{signature} amountIn");
+        assert_eq!(word(data, 3), min_out, "{signature} amountOutMin");
+        assert_eq!(
+            word(data, 4),
+            U256::from_big_endian(recipient.as_bytes()),
+            "{signature} recipient"
+        );
+        assert_eq!(word(data, 5), params.deadline, "{signature} deadline");
+    }
 }
 
 #[tokio::test]
@@ -622,7 +634,8 @@ fn simulate_payload(node: &FakeNode) -> Value {
 #[tokio::test]
 async fn quote_split_simulates_approvals_then_the_swap_with_snapshot_overrides() {
     let node = simulating_node_at(
-        26_637_540,
+        Some(26_637_540),
+        Some(titan_block_time()),
         vec![
             approve_result(),
             approve_result(),
@@ -722,9 +735,9 @@ async fn quote_split_with_a_fee_simulates_the_fee_entrypoint_and_returns_the_net
 
 #[tokio::test]
 async fn quote_split_for_eth_input_sends_only_the_swap_with_value_and_no_overrides() {
-    let swap = with_address_replaced(fixtures()["plain"]["call"].clone(), USDC, ETH_SENTINEL);
-    let node = simulating_node(vec![swap]);
-    let amount_in = fixture_amount_in("plain");
+    let node = simulating_node(vec![fixtures()["eth_in"]["call"].clone()]);
+    let account = address(&fixtures()["eth_in"]["sender"]);
+    let amount_in = fixture_amount_in("eth_in");
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -733,11 +746,11 @@ async fn quote_split_for_eth_input_sends_only_the_swap_with_value_and_no_overrid
     let quote = router_on(&node)
         .quote_split_with(
             ETH_SENTINEL,
-            WETH,
+            USDC,
             amount_in,
             &SplitQuoteOptions {
                 overrides: QuoteOverrides::Skip,
-                account: Some(sender()),
+                account: Some(account),
                 ..Default::default()
             },
         )
@@ -747,6 +760,15 @@ async fn quote_split_for_eth_input_sends_only_the_swap_with_value_and_no_overrid
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
+    assert_eq!(quote.amount_out, U256::from(0x53d8_cac4u64));
+    assert_eq!(
+        quote.legs,
+        vec![SplitLeg {
+            venue: parse_address(UNISWAP_LEG_VENUE).unwrap(),
+            amount_in,
+            amount_out: U256::from(0x53d8_cac4u64),
+        }]
+    );
     assert_eq!(quote.block_number, None);
 
     let payload = simulate_payload(&node);
@@ -756,20 +778,13 @@ async fn quote_split_for_eth_input_sends_only_the_swap_with_value_and_no_overrid
     let calls = block["calls"].as_array().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["to"], format!("{:#x}", router_address()));
+    assert_eq!(calls[0]["from"], format!("{account:#x}"));
     assert_eq!(calls[0]["value"], format!("{amount_in:#x}"));
 
     let data = hex::decode(calls[0]["data"].as_str().unwrap().trim_start_matches("0x")).unwrap();
-    assert_eq!(
-        word(&data, 0),
-        U256::from_big_endian(ETH_SENTINEL.as_bytes())
-    );
-    assert_eq!(word(&data, 2), amount_in);
+    let fixture = fixture_calldata("eth_in");
+    assert_eq!(data[..4 + 5 * 32], fixture[..4 + 5 * 32]);
     assert_eq!(word(&data, 3), U256::zero(), "amountOutMin");
-    assert_eq!(
-        word(&data, 4),
-        U256::from_big_endian(sender().as_bytes()),
-        "recipient"
-    );
     let deadline = word(&data, 5);
     assert!(
         U256::from(before + 3600) <= deadline && deadline <= U256::from(after + 3600),
@@ -1148,6 +1163,8 @@ fn decoding_fails_on_malformed_router_logs() {
         "fee data empty",
         "fee data with a trailing word",
         "fee with only its recipient topic",
+        "Swapped with an extra topic",
+        "fee with an extra topic",
     ] {
         let event = if case.starts_with("Swapped") {
             abi::SWAPPED_EVENT
@@ -1163,6 +1180,9 @@ fn decoding_fails_on_malformed_router_logs() {
             "Swapped data cut short" => log.data = log.data.slice(..96),
             "fee data empty" => log.data = Default::default(),
             "fee with only its recipient topic" => log.topics.truncate(2),
+            "Swapped with an extra topic" | "fee with an extra topic" => {
+                log.topics.push(H256::repeat_byte(0x01))
+            }
             _ => log.data = [log.data.to_vec(), vec![0u8; 32]].concat().into(),
         }
         assert!(
@@ -1257,6 +1277,7 @@ async fn quote_split_rejects_legs_from_or_to_another_account() {
 fn split_quote_needs_one_result_per_approval_step() {
     let results = |count: usize| SimulatedBlock {
         number: None,
+        timestamp: None,
         calls: (0..count)
             .map(|_| SimulatedCallResult {
                 success: true,
@@ -1274,6 +1295,7 @@ fn split_quote_needs_one_result_per_approval_step() {
         amount_in: fixture_amount_in("plain"),
         fee: None,
         block_number: None,
+        block_time: None,
     };
     for (token_in, count) in [(USDC, 1), (USDC, 2), (ETH_SENTINEL, 2)] {
         match split_quote_from_simulation(router_address(), &results(count), &expected(token_in)) {
@@ -1408,6 +1430,122 @@ async fn quote_split_rejects_a_fee_charged_before_the_legs() {
     assert!(matches!(error, Error::Abi(_)), "got: {error:?}");
 }
 
+/// The fee fixture's swap result with its `FrontendFeeCharged` log changed
+/// by `edit`.
+fn with_fee_event(edit: impl Fn(&mut Value)) -> Value {
+    let fee_topic = format!("{:#x}", abi::event_topic(abi::FRONTEND_FEE_CHARGED_EVENT));
+    let mut swap = fixtures()["with_fee"]["call"].clone();
+    let log = swap["logs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|log| log["topics"][0] == fee_topic.as_str())
+        .unwrap();
+    edit(log);
+    swap
+}
+
+fn topic_of(address: Address) -> Value {
+    json!(format!("0x{:0>64}", hex::encode(address.as_bytes())))
+}
+
+#[tokio::test]
+async fn quote_split_checks_the_fee_event_token_payer_and_amount() {
+    let fee_opts = |bps: u16| SplitQuoteOptions {
+        frontend_fee: Some(FrontendFee {
+            bps,
+            recipient: parse_address(DEAD).unwrap(),
+        }),
+        ..quote_opts(sender())
+    };
+    let amount = |delta: i64| {
+        let fee = U256::from(FEE_AMOUNT);
+        let fee = if delta < 0 {
+            fee - U256::from(delta.unsigned_abs())
+        } else {
+            fee + U256::from(delta as u64)
+        };
+        json!(format!("{fee:#066x}"))
+    };
+    let other = Address::repeat_byte(0x0c);
+    let cases: Vec<(&str, Value, u16)> = vec![
+        (
+            "token",
+            with_fee_event(|log| log["topics"][2] = topic_of(other)),
+            10,
+        ),
+        (
+            "payer",
+            with_fee_event(|log| log["topics"][3] = topic_of(other)),
+            10,
+        ),
+        ("amount", with_fee_event(|log| log["data"] = amount(1)), 10),
+        ("amount", with_fee_event(|log| log["data"] = amount(-1)), 10),
+        ("amount", fixtures()["with_fee"]["call"].clone(), 11),
+    ];
+    for (field, swap, bps) in cases {
+        let node = erc20_quote_node(swap);
+        let error = router_on(&node)
+            .quote_split_with(USDC, WETH, fixture_amount_in("with_fee"), &fee_opts(bps))
+            .await
+            .expect_err(field);
+        match error {
+            Error::Abi(message) => assert!(message.contains(field), "{field}: {message}"),
+            other => panic!("{field}: expected an Abi error, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn quote_split_without_a_fee_requires_the_return_value_to_equal_the_legs() {
+    for delta in [-1i64, 1] {
+        let mut swap = fixtures()["plain"]["call"].clone();
+        let value = fixture_return_value("plain");
+        let value = if delta < 0 { value - 1 } else { value + 1 };
+        swap["returnData"] = json!(format!("{value:#066x}"));
+        let node = erc20_quote_node(swap);
+        let error = router_on(&node)
+            .quote_split_with(
+                USDC,
+                WETH,
+                fixture_amount_in("plain"),
+                &quote_opts(sender()),
+            )
+            .await
+            .expect_err("plain return value off the legs' sum");
+        assert!(matches!(error, Error::Abi(_)), "{delta}: {error:?}");
+    }
+}
+
+#[tokio::test]
+async fn quote_split_with_a_fee_into_eth_requires_the_exact_net() {
+    let eth_out = |return_value: U256| {
+        let mut swap =
+            with_address_replaced(fixtures()["with_fee"]["call"].clone(), WETH, ETH_SENTINEL);
+        swap["returnData"] = json!(format!("{return_value:#066x}"));
+        swap
+    };
+    let net = fixture_return_value("with_fee");
+    let opts = SplitQuoteOptions {
+        frontend_fee: Some(fixture_fee()),
+        ..quote_opts(sender())
+    };
+
+    let node = erc20_quote_node(eth_out(net));
+    let quote = router_on(&node)
+        .quote_split_with(USDC, ETH_SENTINEL, fixture_amount_in("with_fee"), &opts)
+        .await
+        .unwrap();
+    assert_eq!(quote.amount_out, net);
+
+    let node = erc20_quote_node(eth_out(net - 1_000));
+    let error = router_on(&node)
+        .quote_split_with(USDC, ETH_SENTINEL, fixture_amount_in("with_fee"), &opts)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Abi(_)), "got: {error:?}");
+}
+
 #[tokio::test]
 async fn quote_split_accepts_a_return_value_below_the_emitted_net() {
     let mut swap = fixtures()["with_fee"]["call"].clone();
@@ -1438,14 +1576,26 @@ fn with_address_replaced(call: Value, from: Address, to: Address) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// `eth_simulateV1` answering with block 0 numbered `number`.
-fn simulating_node_at(number: u64, calls: Vec<Value>) -> FakeNode {
+/// `eth_simulateV1` answering with block 0 numbered `number` and stamped
+/// `timestamp` (each left out when `None`).
+fn simulating_node_at(number: Option<u64>, timestamp: Option<u64>, calls: Vec<Value>) -> FakeNode {
+    let mut block = json!({ "calls": calls });
+    if let Some(number) = number {
+        block["number"] = json!(format!("{number:#x}"));
+    }
+    if let Some(timestamp) = timestamp {
+        block["timestamp"] = json!(format!("{timestamp:#x}"));
+    }
     FakeNode::start(move |method, _| -> Reply {
         match method {
-            "eth_simulateV1" => Ok(json!([{ "number": format!("{number:#x}"), "calls": calls }])),
+            "eth_simulateV1" => Ok(json!([block])),
             other => Err(json!({ "code": -32601, "message": format!("unexpected {other}") })),
         }
     })
+}
+
+fn titan_block_time() -> u64 {
+    titan_snapshot().block_time_secs().unwrap()
 }
 
 #[tokio::test]
@@ -1463,20 +1613,28 @@ async fn quote_split_reports_the_simulated_block_and_rejects_another_one() {
         ..Default::default()
     };
     let amount_in = fixture_amount_in("plain");
+    let time = titan_block_time();
 
-    let node = simulating_node_at(26_637_540, calls());
+    let node = simulating_node_at(Some(26_637_540), Some(time), calls());
     let quote = router_on(&node)
         .quote_split_with(USDC, WETH, amount_in, &opts())
         .await
         .unwrap();
     assert_eq!(quote.block_number, Some(26_637_540));
 
-    let node = simulating_node_at(26_637_541, calls());
-    let error = router_on(&node)
-        .quote_split_with(USDC, WETH, amount_in, &opts())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, Error::Abi(_)), "got: {error:?}");
+    for (case, number, timestamp) in [
+        ("next block", Some(26_637_541), Some(time)),
+        ("no block number", None, Some(time)),
+        ("later timestamp", Some(26_637_540), Some(time + 12)),
+        ("no timestamp", Some(26_637_540), None),
+    ] {
+        let node = simulating_node_at(number, timestamp, calls());
+        let error = router_on(&node)
+            .quote_split_with(USDC, WETH, amount_in, &opts())
+            .await
+            .expect_err(case);
+        assert!(matches!(error, Error::Abi(_)), "{case}: {error:?}");
+    }
 }
 
 /// A reverted call result, as the node reports one.

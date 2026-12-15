@@ -366,7 +366,10 @@ impl PropAmmRouter {
     /// several router `Swapped` events, or a `FrontendFeeCharged` after the
     /// `Swapped` one (regular fee swaps charge first, splits last). A one-leg
     /// split without a fee decodes correctly here: its `Swapped` amounts are
-    /// what the recipient received.
+    /// what the recipient received. A one-leg split whose fee rounds down to
+    /// zero emits no fee event and decodes here too; for an output token that
+    /// takes a cut on transfer its `amount_out` is what reached the router,
+    /// which can exceed what the recipient got.
     pub async fn wait_for_swap(&self, hash: H256) -> Result<SwapResult> {
         let receipt = self.client.wait_for_transaction(hash).await?;
         if !receipt.receipt.status {
@@ -413,7 +416,7 @@ impl PropAmmRouter {
             amount_out: swapped.amount_out,
             executed_venue: swapped.market_maker,
             recipient: swapped.recipient,
-            fee,
+            fee: fee.as_ref().map(FeeEvent::charged),
         })
     }
 
@@ -637,9 +640,27 @@ struct SwappedEvent {
 /// The router's swap events in a set of logs, in log order.
 struct RouterSwapLogs {
     swaps: Vec<SwappedEvent>,
-    fee: Option<FeeCharged>,
+    fee: Option<FeeEvent>,
     /// How many of `swaps` precede the `FrontendFeeCharged` event.
     swaps_before_fee: usize,
+}
+
+/// A decoded `FrontendFeeCharged` event.
+#[derive(Debug, Clone, Copy)]
+struct FeeEvent {
+    recipient: Address,
+    token: Address,
+    amount: U256,
+    payer: Address,
+}
+
+impl FeeEvent {
+    fn charged(&self) -> FeeCharged {
+        FeeCharged {
+            recipient: self.recipient,
+            amount: self.amount,
+        }
+    }
 }
 
 /// Decode the `Swapped` and `FrontendFeeCharged` events `router` emitted;
@@ -694,15 +715,13 @@ fn decode_swap_logs<'a>(
                     "router emitted more than one FrontendFeeCharged event".into(),
                 ));
             }
-            // FrontendFeeCharged: feeRecipient is indexed (topic 1),
-            // feeAmount is the only data field.
-            let [_, fee_recipient, _, _] = log.topics.as_slice() else {
+            // Indexed: (feeRecipient, token, payer); data: (feeAmount).
+            let [_, fee_recipient, token, payer] = log.topics.as_slice() else {
                 return Err(Error::Abi(format!(
                     "FrontendFeeCharged has {} topics, expected 4",
                     log.topics.len()
                 )));
             };
-            let recipient = abi::topic_as_address(fee_recipient);
             if log.data.len() != 32 {
                 return Err(Error::Abi(format!(
                     "FrontendFeeCharged carries {} data bytes, expected 32",
@@ -710,9 +729,11 @@ fn decode_swap_logs<'a>(
                 )));
             }
             let values = abi::decode_values("uint256", &log.data)?;
-            fee = Some(FeeCharged {
-                recipient,
+            fee = Some(FeeEvent {
+                recipient: abi::topic_as_address(fee_recipient),
+                token: abi::topic_as_address(token),
                 amount: abi::as_u256(&values[0])?,
+                payer: abi::topic_as_address(payer),
             });
             swaps_before_fee = swaps.len();
         }

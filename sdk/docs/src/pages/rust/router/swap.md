@@ -180,6 +180,7 @@ pub async fn wait_for_split_swap(&self, hash: H256) -> Result<SplitSwapResult>
 ```
 
 ```rust
+use propamm::Error;
 use propamm::common::helpers::{apply_slippage, deadline_in, parse_units};
 use propamm::common::tokens::{USDC, WETH};
 use propamm::router::SwapParams;
@@ -188,7 +189,10 @@ let amount_in = parse_units("50000", 6)?;
 let quote = router.quote_split(USDC, WETH, amount_in).await?; // simulates from the signer
 
 let approval = router.approve(USDC, amount_in).await?;
-router.client().wait_for_transaction(approval).await?;
+let receipt = router.client().wait_for_transaction(approval).await?;
+if !receipt.receipt.status {
+    return Err(Error::TransactionReverted { hash: approval, receipt: Box::new(receipt) });
+}
 let result = router
     .swap_split_and_wait(&SwapParams {
         token_in: USDC,

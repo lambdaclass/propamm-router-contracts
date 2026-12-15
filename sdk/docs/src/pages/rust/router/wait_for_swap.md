@@ -30,7 +30,11 @@ and charges the fee last. The check reads only the receipt's logs, so it holds
 whether the split was sent to the router directly or through another contract.
 
 A one-leg split without a fee decodes as a regular swap, and correctly so: its
-`Swapped` amounts are what the recipient received.
+`Swapped` amounts are what the recipient received. A one-leg split sent with
+a fee that rounds down to zero emits no fee event, so it also decodes as a
+regular swap. For an output token that takes a cut on transfer, that split's
+`amount_out` is what reached the router, which can exceed what the recipient
+got.
 
 ## Parameters
 
@@ -63,6 +67,7 @@ less: the router measures that amount but does not emit it.
 Fails if the transaction reverted or emitted no `Swapped` event, if a router
 `FrontendFeeCharged` event comes before a `Swapped` one (a regular fee swap,
 or several swaps), if more than one fee was charged, or if the legs disagree
-on sender, tokens or recipient. It expects exactly one split: a transaction
-carrying several fee-less splits (e.g. batched by a wallet contract) cannot be
-told apart from one split, and decodes as one.
+on sender, tokens or recipient. It expects a transaction that executed exactly
+one split: several router swaps by the same sender for the same pair and
+recipient in one transaction (e.g. batched by a wallet contract) cannot be
+separated, and are reported as one.

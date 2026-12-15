@@ -10,12 +10,19 @@ pub async fn approve(&self, token: Address, amount: U256) -> Result<H256>
 ## Usage
 
 ```rust
+use propamm::Error;
 use propamm::common::helpers::parse_units;
 use propamm::common::tokens::USDC;
 
 let hash = router.approve(USDC, parse_units("100", 6)?).await?;
-router.client().wait_for_transaction(hash).await?;
+let receipt = router.client().wait_for_transaction(hash).await?;
+if !receipt.receipt.status {
+    return Err(Error::TransactionReverted { hash, receipt: Box::new(receipt) });
+}
 ```
+
+`wait_for_transaction` returns the receipt whether or not the transaction
+succeeded, so check `receipt.receipt.status` before swapping.
 
 ## Returns
 

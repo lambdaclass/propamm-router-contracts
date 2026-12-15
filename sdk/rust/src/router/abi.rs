@@ -472,21 +472,9 @@ mod tests {
     /// unless REQUIRE_CONTRACT_ABI is set (CI sets it).
     #[test]
     fn abi_matches_contract() {
-        let path = std::env::var("ROUTER_ABI_JSON").unwrap_or_else(|_| {
-            format!(
-                "{}/../../out/PropAMMRouter.sol/PropAMMRouter.json",
-                env!("CARGO_MANIFEST_DIR")
-            )
-        });
-        let artifact = match std::fs::read_to_string(&path) {
-            Ok(contents) => contents,
-            Err(_) if std::env::var("REQUIRE_CONTRACT_ABI").is_err() => {
-                eprintln!("skipping abi_matches_contract: {path} not found (run `forge build`)");
-                return;
-            }
-            Err(e) => panic!("contract artifact required but unreadable at {path}: {e}"),
+        let Some(artifact) = router_artifact("abi_matches_contract") else {
+            return;
         };
-        let artifact: serde_json::Value = serde_json::from_str(&artifact).expect("artifact JSON");
 
         let of_kind = |kind: &str| -> Vec<String> {
             artifact["abi"]
@@ -520,6 +508,78 @@ mod tests {
         );
         check_parity("event", EVENTS, &contract_events, OMITTED_EVENTS);
         check_parity("error", ERROR_SIGNATURES, &contract_errors, OMITTED_ERRORS);
+    }
+
+    /// The router's Foundry artifact; `None` (the test skips) when absent
+    /// unless REQUIRE_CONTRACT_ABI is set.
+    fn router_artifact(test: &str) -> Option<serde_json::Value> {
+        let path = std::env::var("ROUTER_ABI_JSON").unwrap_or_else(|_| {
+            format!(
+                "{}/../../out/PropAMMRouter.sol/PropAMMRouter.json",
+                env!("CARGO_MANIFEST_DIR")
+            )
+        });
+        let artifact = match std::fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(_) if std::env::var("REQUIRE_CONTRACT_ABI").is_err() => {
+                eprintln!("skipping {test}: {path} not found (run `forge build`)");
+                return None;
+            }
+            Err(e) => panic!("contract artifact required but unreadable at {path}: {e}"),
+        };
+        Some(serde_json::from_str(&artifact).expect("artifact JSON"))
+    }
+
+    /// `decode_swap_logs` reads these events' topics and data words by
+    /// position: (name, indexed) of every parameter, in order.
+    #[test]
+    fn swap_event_layouts_match_the_log_decoder() {
+        let Some(artifact) = router_artifact("swap_event_layouts_match_the_log_decoder") else {
+            return;
+        };
+        let layouts: [(&str, &[(&str, bool)]); 2] = [
+            (
+                SWAPPED_EVENT,
+                &[
+                    ("sender", true),
+                    ("tokenIn", true),
+                    ("tokenOut", true),
+                    ("amountIn", false),
+                    ("amountOut", false),
+                    ("recipient", false),
+                    ("marketMaker", false),
+                ],
+            ),
+            (
+                FRONTEND_FEE_CHARGED_EVENT,
+                &[
+                    ("feeRecipient", true),
+                    ("tokenOut", true),
+                    ("feeAmount", false),
+                    ("payer", true),
+                ],
+            ),
+        ];
+        for (signature, layout) in layouts {
+            let event = artifact["abi"]
+                .as_array()
+                .expect("abi array")
+                .iter()
+                .find(|item| item["type"] == "event" && canonical_signature(item) == signature)
+                .unwrap_or_else(|| panic!("{signature} is not in the contract ABI"));
+            let actual: Vec<(&str, bool)> = event["inputs"]
+                .as_array()
+                .expect("event inputs")
+                .iter()
+                .map(|input| {
+                    (
+                        input["name"].as_str().expect("input name"),
+                        input["indexed"].as_bool().expect("indexed flag"),
+                    )
+                })
+                .collect();
+            assert_eq!(actual, layout, "{signature}");
+        }
     }
 
     fn check_parity(kind: &str, sdk: &[&str], contract: &[String], omitted: &[&str]) {

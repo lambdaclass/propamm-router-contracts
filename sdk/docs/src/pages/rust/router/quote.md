@@ -142,13 +142,18 @@ A runnable version lives in `examples/quote_split.rs`
 [`Result<SplitQuote>`](/rust/types#splitquote)
 
 - `amount_out`: the swap's return value, **net** of the fee when
-  `frontend_fee` is set. The router measures it as the recipient's balance
-  change, so for an output token that takes a cut on transfer it is below the
-  legs' outputs minus the fee.
+  `frontend_fee` is set. Without a fee it is the sum of the legs' outputs, and
+  with a fee into ETH it is that sum minus the fee. With a fee into an ERC-20,
+  the router measures it as the recipient's balance change, so for an output
+  token that takes a cut on transfer it is below the legs' outputs minus the
+  fee.
 - `legs`: the simulated legs in execution order, with gross outputs.
 - `gas_used`: gas used by the simulated swap call.
 - `block_number`: the simulated block's number as the node reported it, when
   overrides applied.
+
+While the router is paused, `quote_split` fails with `EnforcedPause()`: unlike
+`quote`, it simulates a swap entrypoint, and those are `whenNotPaused`.
 
 When the simulated swap reverts, `quote_split` fails with the router's named
 error (e.g. `TooManyVenues`, `ZeroAmount`) as `Error::Revert`, the same error
@@ -157,13 +162,23 @@ error (e.g. `TooManyVenues`, `ZeroAmount`) as `Error::Revert`, the same error
 returning `false`; an approval returning nothing (USDT) is accepted.
 
 `quote_split` also checks that the node simulated the requested trade, and
-fails with `Error::Abi` otherwise: one result per call sent; every leg from
-and to the account, with the requested `token_in` and `token_out`; leg inputs
-summing to `amount_in`; a `FrontendFeeCharged` event exactly when
-`frontend_fee` is set (none when the floored fee is zero, as the router then
-skips the event), to its recipient, and after every leg; a return value
-no larger than the legs' outputs minus the fee; and, with overrides, a
-simulated block numbered as the snapshot's.
+fails with `Error::Abi` otherwise:
+
+- one result per call sent;
+- every leg from and to the account, with the requested `token_in` and
+  `token_out`, and leg inputs summing to `amount_in`;
+- a `FrontendFeeCharged` event exactly when `frontend_fee` is set, after
+  every leg, to its recipient, in `token_out`, paid by the account, for
+  `floor(sum of leg outputs × bps / 10,000)`; none when that floors to zero,
+  as the router then skips the event;
+- a return value equal to the legs' outputs minus the fee, or no larger than
+  that for a fee split into an ERC-20;
+- with overrides, a simulated block with the snapshot's number and timestamp.
+
+The SDK trusts its RPC node's simulation output: these checks catch a
+simulation of the wrong trade or block, but a node that returns
+contradictory fields (e.g. a successful status alongside an error) is out of
+scope.
 
 ### A simulation, not a commitment
 

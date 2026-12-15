@@ -95,7 +95,9 @@ let venues: Vec<Address> = router.get_whitelisted_venues().await?;
 pub async fn paused(&self) -> Result<bool>
 ```
 
-Whether swaps are paused. Quote functions remain callable while paused.
+Whether swaps are paused. Quote functions remain callable while paused,
+except [`quote_split`](/rust/router/quote#quote-split): it simulates a
+`whenNotPaused` swap entrypoint, so it fails with `EnforcedPause()`.
 
 **Returns** `Result<bool>`
 

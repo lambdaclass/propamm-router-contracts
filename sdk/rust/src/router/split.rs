@@ -11,10 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ethrex_common::{Address, H256, U256};
 
 use super::{
-    FeeCharged, FrontendFee, PropAmmRouter, QuoteOverrides, RouterSwapLogs, SwapParams,
+    FeeCharged, FeeEvent, FrontendFee, PropAmmRouter, QuoteOverrides, RouterSwapLogs, SwapParams,
     SwappedEvent, abi, decode_revert, decode_swap_logs, encode, validate_fee,
 };
 use crate::client::{CallOverrides, SimulatedBlock, SimulatedCall, TransactionReceipt};
+use crate::common::helpers::BPS_DENOMINATOR;
 use crate::common::tokens::ETH_SENTINEL;
 use crate::error::{Error, Result};
 use abi::Value;
@@ -152,8 +153,10 @@ impl PropAmmRouter {
     /// Fails if the transaction reverted, emitted no `Swapped` event, charged
     /// a fee before a `Swapped` (a regular fee swap), charged more than one
     /// fee, or has legs that disagree on sender, tokens or recipient. It
-    /// expects exactly one split: several fee-less splits in one transaction
-    /// (e.g. batched by a wallet contract) cannot be told apart from one.
+    /// expects a transaction that executed exactly one split: several router
+    /// swaps by the same sender for the same pair and recipient in one
+    /// transaction (e.g. batched by a wallet contract) cannot be separated,
+    /// and are reported as one.
     pub async fn wait_for_split_swap(&self, hash: H256) -> Result<SplitSwapResult> {
         let receipt = self.client.wait_for_transaction(hash).await?;
         if !receipt.receipt.status {
@@ -179,7 +182,7 @@ impl PropAmmRouter {
             amount_out: totals.amount_out,
             legs: legs_of(&logs.swaps),
             recipient: totals.recipient,
-            fee: logs.fee,
+            fee: logs.fee.as_ref().map(FeeEvent::charged),
         })
     }
 
@@ -209,7 +212,9 @@ impl PropAmmRouter {
     /// builds on the snapshot block's parent (the state the overrides were
     /// computed against); without them it builds on `latest`. The quote
     /// reflects that one block: the router plans again at execution, so the
-    /// legs can differ.
+    /// legs can differ. It simulates a swap entrypoint, so unlike
+    /// [`Self::quote`] it fails with `EnforcedPause()` while the router is
+    /// paused.
     pub async fn quote_split_with(
         &self,
         token_in: Address,
@@ -221,6 +226,7 @@ impl PropAmmRouter {
             .split_simulation(token_in, token_out, amount_in, opts)
             .await?;
         let block_number = overrides.block.as_ref().and_then(|block| block.number);
+        let block_time = overrides.block.as_ref().and_then(|block| block.time);
         // eth_simulateV1 only simulates blocks above its base block, so
         // `latest` breaks once the node has imported the snapshot's block.
         let base_block = match block_number {
@@ -243,6 +249,7 @@ impl PropAmmRouter {
                 amount_in,
                 fee: opts.frontend_fee,
                 block_number,
+                block_time,
             },
         )
     }
@@ -351,13 +358,17 @@ pub(super) struct ExpectedSplit {
     pub fee: Option<FrontendFee>,
     /// The overridden block number, when overrides applied.
     pub block_number: Option<u64>,
+    /// The overridden block timestamp, when overrides applied.
+    pub block_time: Option<u64>,
 }
 
 /// Decode a split quote from the simulated block. Every call must succeed:
 /// a failed approval names its step, a failed swap (the last call) surfaces
-/// as the router's named revert. The swap must be the requested trade, and
-/// its return value can only fall short of the legs' net output (a token
-/// with a transfer cut), never exceed it.
+/// as the router's named revert. The swap must be the requested trade, in
+/// the requested block, charging exactly the fee the router computes. Its
+/// return value must equal the legs' net output, except for a fee split into
+/// an ERC-20, which returns the recipient's measured balance change and so
+/// may fall short of it (a token with a transfer cut), never exceed it.
 pub(super) fn split_quote_from_simulation(
     router: Address,
     simulated: &SimulatedBlock,
@@ -440,28 +451,47 @@ pub(super) fn split_quote_from_simulation(
             totals.amount_in, expected.amount_in
         )));
     }
+    let fee_amount = match expected.fee {
+        Some(fee) => {
+            totals
+                .gross_out
+                .checked_mul(U256::from(fee.bps))
+                .ok_or_else(|| mismatch("has legs whose output overflows the fee".into()))?
+                / U256::from(BPS_DENOMINATOR)
+        }
+        None => U256::zero(),
+    };
     match (expected.fee, &logs.fee) {
         (None, None) => {}
-        (Some(wanted), Some(fee)) if fee.recipient == wanted.recipient => {}
-        (Some(wanted), Some(fee)) => {
-            return Err(mismatch(format!(
-                "charged its fee to {:#x}, expected {:#x}",
-                fee.recipient, wanted.recipient
-            )));
-        }
-        // The router floors the fee and emits FrontendFeeCharged only when it is non-zero.
-        (Some(wanted), None)
-            if totals
-                .amount_out
-                .checked_mul(U256::from(wanted.bps))
-                .is_some_and(|scaled| scaled < U256::from(10_000)) => {}
-        (Some(_), None) => return Err(mismatch("charged no frontend fee".into())),
         (None, Some(_)) => return Err(mismatch("charged an unrequested frontend fee".into())),
+        // The router floors the fee and emits FrontendFeeCharged only when it is non-zero.
+        (Some(_), None) if fee_amount.is_zero() => {}
+        (Some(_), None) => return Err(mismatch("charged no frontend fee".into())),
+        (Some(wanted), Some(fee)) => {
+            for (field, wanted, actual) in [
+                ("recipient", wanted.recipient, fee.recipient),
+                ("token", expected.token_out, fee.token),
+                ("payer", expected.account, fee.payer),
+            ] {
+                if actual != wanted {
+                    return Err(mismatch(format!(
+                        "charged its fee with {field} {actual:#x}, expected {wanted:#x}"
+                    )));
+                }
+            }
+            if fee.amount != fee_amount {
+                return Err(mismatch(format!(
+                    "charged a fee amount of {}, expected {fee_amount}",
+                    fee.amount
+                )));
+            }
+        }
     }
-    if amount_out > totals.amount_out {
+    let measured = expected.fee.is_some() && expected.token_out != ETH_SENTINEL;
+    let net = totals.amount_out;
+    if amount_out > net || (!measured && amount_out != net) {
         return Err(mismatch(format!(
-            "returned {amount_out}, more than its legs net ({})",
-            totals.amount_out
+            "returned {amount_out}, but its legs net {net}"
         )));
     }
 
@@ -475,6 +505,14 @@ pub(super) fn split_quote_from_simulation(
         }
         None => None,
     };
+    if let Some(wanted) = expected.block_time
+        && simulated.timestamp != Some(wanted)
+    {
+        return Err(mismatch(format!(
+            "ran at timestamp {:?}, expected {wanted}",
+            simulated.timestamp
+        )));
+    }
 
     Ok(SplitQuote {
         amount_out,
@@ -502,6 +540,8 @@ pub(super) struct SplitTotals {
     pub token_out: Address,
     pub recipient: Address,
     pub amount_in: U256,
+    /// The sum of the legs' outputs.
+    pub gross_out: U256,
     /// The legs' gross output minus the fee.
     pub amount_out: U256,
 }
@@ -556,6 +596,7 @@ pub(super) fn split_totals(logs: &RouterSwapLogs) -> Result<SplitTotals> {
         token_out: first.token_out,
         recipient: first.recipient,
         amount_in,
+        gross_out,
         amount_out,
     })
 }

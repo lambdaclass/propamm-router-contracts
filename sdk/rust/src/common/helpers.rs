@@ -4,7 +4,7 @@ use ethrex_common::{Address, U256, U512};
 
 use crate::error::{Error, Result};
 
-const BPS_DENOMINATOR: u32 = 10_000;
+pub(crate) const BPS_DENOMINATOR: u32 = 10_000;
 
 /// Shave `bps` basis points off `amount` — e.g. derive `amount_out_min` from
 /// a quote: `apply_slippage(quote, 50)` accepts up to 0.5% less than quoted.

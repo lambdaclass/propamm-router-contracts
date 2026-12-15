@@ -104,6 +104,8 @@ pub(crate) struct SimulatedCall {
 pub(crate) struct SimulatedBlock {
     /// The simulated block's number, when the node reports one.
     pub number: Option<u64>,
+    /// The simulated block's timestamp, when the node reports one.
+    pub timestamp: Option<u64>,
     /// One result per call, in order.
     pub calls: Vec<SimulatedCallResult>,
 }
@@ -357,16 +359,19 @@ fn parse_simulate_response(response: RpcResponse, expected_calls: usize) -> Resu
     let [block] = blocks.as_slice() else {
         return Err(malformed(&format!("{} blocks, expected 1", blocks.len())));
     };
-    let number = match block.get("number").filter(|n| !n.is_null()) {
-        Some(number) => Some(
-            number
+    let quantity = |field: &str| -> Result<Option<u64>> {
+        match block.get(field).filter(|value| !value.is_null()) {
+            Some(value) => value
                 .as_str()
                 .and_then(|text| text.strip_prefix("0x"))
                 .and_then(|text| u64::from_str_radix(text, 16).ok())
-                .ok_or_else(|| malformed(&format!("an invalid block number {number}")))?,
-        ),
-        None => None,
+                .map(Some)
+                .ok_or_else(|| malformed(&format!("an invalid block {field} {value}"))),
+            None => Ok(None),
+        }
     };
+    let number = quantity("number")?;
+    let timestamp = quantity("timestamp")?;
     let calls = block["calls"]
         .as_array()
         .ok_or_else(|| malformed("a block without calls"))?;
@@ -378,6 +383,7 @@ fn parse_simulate_response(response: RpcResponse, expected_calls: usize) -> Resu
     }
     Ok(SimulatedBlock {
         number,
+        timestamp,
         calls: calls
             .iter()
             .map(parse_simulated_call)
