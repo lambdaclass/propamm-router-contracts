@@ -88,3 +88,84 @@ let opts = QuoteOptions {
 };
 let subset = router.quote_with(ETH_SENTINEL, USDC, amount_in, &opts).await?;
 ```
+
+## quote_split
+
+Quote a [split swap](/rust/router/swap#split-swaps). There is no on-chain
+split quote, so the SDK **simulates** the swap with `eth_simulateV1` under the
+same state and block overrides as `quote`. The simulated block runs
+`approve(router, 0)`, `approve(router, amount_in)` and the split swap from
+`opts.account`, with `amount_out_min = 0` and the account as recipient. ETH
+input (`ETH_SENTINEL`) skips the approvals and attaches `amount_in` as
+`value`.
+
+```rust
+pub async fn quote_split(&self, token_in: Address, token_out: Address, amount_in: U256) -> Result<SplitQuote>
+pub async fn quote_split_with(&self, token_in: Address, token_out: Address, amount_in: U256, opts: &SplitQuoteOptions) -> Result<SplitQuote>
+```
+
+```rust
+use propamm::common::helpers::{parse_address, parse_units};
+use propamm::common::tokens::{USDC, WETH};
+use propamm::router::SplitQuoteOptions;
+
+let opts = SplitQuoteOptions {
+    account: Some(parse_address("0x...")?), // must hold 50,000 USDC
+    ..Default::default()
+};
+let quote: SplitQuote = router
+    .quote_split_with(USDC, WETH, parse_units("50000", 6)?, &opts)
+    .await?;
+```
+
+A runnable version lives in `examples/quote_split.rs`
+(`cargo run --example quote_split`).
+
+### Requirements
+
+- **The RPC must implement `eth_simulateV1`.** Not every node does; on one
+  that doesn't, `quote_split` fails with `Error::Client` saying
+  `this RPC does not support eth_simulateV1, which quote_split needs`.
+- **The account must hold `amount_in` of `token_in`** (or the ETH). Nonce and
+  gas-price checks are off (`validation: false`) and the simulation sets its
+  own allowance, but the router still pulls the input. `account` defaults to
+  the client's signer; without either, `quote_split` fails with
+  `Error::InvalidInput`.
+- **With overrides, the node must have the parent of the snapshot's block.**
+  The simulation builds on that block (the state Titan computed its overrides
+  against) and simulates the snapshot's block on top of it; without
+  overrides it builds on `latest`. A node lagging behind Titan returns an
+  error rather than a quote.
+
+### Returns
+
+[`Result<SplitQuote>`](/rust/types#splitquote)
+
+- `amount_out`: the swap's return value, **net** of the fee when
+  `frontend_fee` is set.
+- `legs`: the simulated legs in execution order, with gross outputs.
+- `gas_used`: gas used by the simulated swap call.
+- `block_number`: the block the simulation was pinned to, when overrides
+  applied.
+
+When the simulated swap reverts, `quote_split` fails with the router's named
+error (e.g. `TooManyVenues`, `ZeroAmount`) as `Error::Revert`, the same error
+`quote` returns. It also fails if the node's result is malformed: a different
+number of call results than calls sent, or a return value that does not equal
+the legs' outputs minus the fee.
+
+### A simulation, not a commitment
+
+The quote is one simulation at one block. The router re-plans the split when
+the transaction executes, so the executed legs and output can differ.
+`amount_out_min` is the only protection, so set it tight (see
+[Set `amount_out_min` tight](/rust/router/swap#set-amount-out-min-tight)).
+
+### opts
+
+- **Type:** [`&SplitQuoteOptions`](/rust/types#splitquoteoptions)
+
+`overrides` and `skip_bebop_default` work as in
+[`QuoteOptions`](/rust/types#quoteoptions). `account` is the simulated sender.
+`frontend_fee` simulates `swapSplitWithFeeV1`, so `amount_out` comes back net
+of the fee.

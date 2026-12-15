@@ -122,6 +122,107 @@ pub struct FrontendFee {
 - `recipient` — receives the fee in `token_out`; must not be the zero
   address.
 
+## SplitSwapOptions
+
+Per-call options for [split swaps](/rust/router/swap#split-swaps), accepted
+by `swap_split_with` and `swap_split_and_wait_with`; `Default` mirrors the
+plain `swap_split`.
+
+```rust
+pub struct SplitSwapOptions {
+    pub frontend_fee: Option<FrontendFee>,
+    pub gas_limit: Option<u64>,
+}
+```
+
+- `frontend_fee` — skim a [frontend fee](#frontendfee) from the output;
+  routes the call through `swapSplitWithFeeV1`. Validated before sending.
+- `gas_limit` — explicit transaction gas limit, in gas units. Overrides the
+  hardcoded split default (see [swap](/rust/router/swap#gas-limits)).
+
+There is no `venues` field: a split always plans over the whole whitelist.
+
+## SplitLeg
+
+One executed leg of a split swap (one router `Swapped` event).
+
+```rust
+pub struct SplitLeg {
+    pub venue: Address,
+    pub amount_in: U256,
+    pub amount_out: U256,
+}
+```
+
+- `venue` — the leg's market maker: a whitelisted venue, or the Uniswap
+  fallback router for the remainder leg.
+- `amount_in` / `amount_out` — the leg's input and **gross** output, as
+  emitted (before any frontend fee).
+
+## SplitSwapResult
+
+Decoded outcome of a mined split swap, from
+[`wait_for_split_swap`](/rust/router/wait_for_swap#wait-for-split-swap) or
+`swap_split_and_wait`(`_with`).
+
+```rust
+pub struct SplitSwapResult {
+    pub hash: H256,
+    pub receipt: TransactionReceipt,
+    pub amount_in: U256,
+    pub amount_out: U256,
+    pub legs: Vec<SplitLeg>,
+    pub recipient: Address,
+    pub fee: Option<FeeCharged>,
+}
+```
+
+- `amount_in` — the sum of the legs' inputs.
+- `amount_out` — **net** output delivered to the recipient: the legs' gross
+  outputs minus `fee.amount`.
+- `legs` — every executed leg, in execution order (the Uniswap remainder
+  last).
+- `recipient` — who received `token_out` (shared by every leg).
+- `fee` — present when the swap charged a frontend fee (from
+  `FrontendFeeCharged`).
+
+## SplitQuote
+
+Result of [`quote_split`](/rust/router/quote#quote-split), a simulated split
+swap.
+
+```rust
+pub struct SplitQuote {
+    pub amount_out: U256,
+    pub legs: Vec<SplitLeg>,
+    pub gas_used: u64,
+    pub block_number: Option<u64>,
+}
+```
+
+- `amount_out` — the swap's return value, net of the fee when one is set.
+- `legs` — the legs the router planned for the simulated block, in order.
+- `gas_used` — gas used by the simulated swap call.
+- `block_number` — the overridden block number, when overrides applied.
+
+## SplitQuoteOptions
+
+Per-call options accepted by `quote_split_with`.
+
+```rust
+pub struct SplitQuoteOptions {
+    pub overrides: QuoteOverrides,
+    pub skip_bebop_default: bool,
+    pub account: Option<Address>,
+    pub frontend_fee: Option<FrontendFee>,
+}
+```
+
+- `overrides` / `skip_bebop_default` — as in [`QuoteOptions`](#quoteoptions).
+- `account` — the simulated sender, which must hold `amount_in` of
+  `token_in`; defaults to the client's signer.
+- `frontend_fee` — simulate `swapSplitWithFeeV1` with this fee.
+
 ## QuoteOptions
 
 Per-call options accepted by [`quote_with`](/rust/router/quote).

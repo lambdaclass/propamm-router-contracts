@@ -3,6 +3,9 @@
 //! `router.swap(...)` calls `swapV1`, and so on.
 
 pub mod abi;
+mod split;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
@@ -10,6 +13,7 @@ use futures_util::future::join_all;
 
 use ethrex_common::{Address, H256, U256};
 use ethrex_l2_sdk::calldata::encode_calldata;
+use ethrex_rpc::types::receipt::RpcLogInfo;
 
 use crate::client::{BlockOverrideSet, CallOverrides, ContractClient, TransactionReceipt};
 use crate::common::tokens::ETH_SENTINEL;
@@ -19,6 +23,8 @@ use crate::overrides::{
     to_state_override,
 };
 use abi::Value;
+
+pub use split::{SplitLeg, SplitQuote, SplitQuoteOptions, SplitSwapOptions, SplitSwapResult};
 
 /// Maximum frontend fee accepted by the router, in bps.
 pub const MAX_FEE_BPS: u16 = 100;
@@ -258,7 +264,9 @@ impl PropAmmRouter {
             Some(venues) => venues.to_vec(),
             None => self.get_whitelisted_venues().await?,
         };
-        let overrides = self.resolve_overrides(opts).await?;
+        let overrides = self
+            .resolve_overrides(&opts.overrides, opts.skip_bebop_default)
+            .await?;
 
         let results = join_all(venues.into_iter().map(|venue| {
             let overrides = &overrides;
@@ -353,7 +361,11 @@ impl PropAmmRouter {
 
     /// Wait until a swap transaction is mined and decode its outcome from the
     /// router's `Swapped` (and, when present, `FrontendFeeCharged`) events.
-    /// Fails if the transaction reverted or emitted no `Swapped` event.
+    /// Fails if the transaction reverted, emitted no `Swapped` event, or is a
+    /// split swap, which [`Self::wait_for_split_swap`] decodes: it emitted
+    /// several `Swapped` events, or it calls a split entrypoint on the router
+    /// directly. A one-leg split reached through another contract cannot be
+    /// told apart; its fee variant would report the gross output.
     pub async fn wait_for_swap(&self, hash: H256) -> Result<SwapResult> {
         let receipt = self.client.wait_for_transaction(hash).await?;
         if !receipt.receipt.status {
@@ -363,57 +375,46 @@ impl PropAmmRouter {
             });
         }
 
-        let swapped_topic = abi::event_topic(abi::SWAPPED_EVENT);
-        let fee_topic = abi::event_topic(abi::FRONTEND_FEE_CHARGED_EVENT);
-
-        let mut swapped = None;
-        let mut fee = None;
-        for log in &receipt.logs {
-            if log.log.address != self.address {
-                continue;
-            }
-            let Some(topic0) = log.log.topics.first() else {
-                continue;
-            };
-            if *topic0 == swapped_topic && swapped.is_none() {
-                // Swapped data fields: (amountIn, amountOut, recipient, marketMaker)
-                let values = abi::decode_values("uint256,uint256,address,address", &log.log.data)?;
-                swapped = Some((
-                    abi::as_u256(&values[0])?,
-                    abi::as_u256(&values[1])?,
-                    abi::as_address(&values[2])?,
-                    abi::as_address(&values[3])?,
-                ));
-            } else if *topic0 == fee_topic && fee.is_none() {
-                // FrontendFeeCharged: feeRecipient is indexed (topic 1),
-                // feeAmount is the only data field.
-                let recipient = log
-                    .log
-                    .topics
-                    .get(1)
-                    .map(abi::topic_as_address)
-                    .ok_or_else(|| Error::Abi("FrontendFeeCharged missing topic".into()))?;
-                let values = abi::decode_values("uint256", &log.log.data)?;
-                fee = Some(FeeCharged {
-                    recipient,
-                    amount: abi::as_u256(&values[0])?,
+        let RouterSwapLogs { swaps, fee } =
+            decode_swap_logs(self.address, receipt.logs.iter().map(|log| &log.log))?;
+        let not_a_single_swap = |why: String| {
+            Error::InvalidInput(format!(
+                "transaction {hash:#x} {why}: it is a split swap, decode it with wait_for_split_swap"
+            ))
+        };
+        let swapped = match swaps.as_slice() {
+            [] => {
+                return Err(Error::MissingEvent {
+                    hash,
+                    event: "Swapped",
                 });
             }
+            [swapped] => *swapped,
+            several => {
+                return Err(not_a_single_swap(format!(
+                    "emitted {} Swapped events",
+                    several.len()
+                )));
+            }
+        };
+        // A one-leg split emits a single, GROSS `Swapped`, so only the
+        // calldata tells it apart from a regular (net) swap.
+        let (to, input) = self.client.transaction_call(hash).await?;
+        if to == Some(self.address)
+            && [abi::SWAP_SPLIT, abi::SWAP_SPLIT_WITH_FEE]
+                .iter()
+                .any(|signature| input.starts_with(&abi::selector(signature)))
+        {
+            return Err(not_a_single_swap("calls a split entrypoint".into()));
         }
-
-        let (amount_in, amount_out, recipient, market_maker) =
-            swapped.ok_or(Error::MissingEvent {
-                hash,
-                event: "Swapped",
-            })?;
 
         Ok(SwapResult {
             hash,
             receipt,
-            amount_in,
-            amount_out,
-            executed_venue: market_maker,
-            recipient,
+            amount_in: swapped.amount_in,
+            amount_out: swapped.amount_out,
+            executed_venue: swapped.market_maker,
+            recipient: swapped.recipient,
             fee,
         })
     }
@@ -510,6 +511,24 @@ impl PropAmmRouter {
         abi::as_bool(&abi::decode_values("bool", &data)?[0])
     }
 
+    /// Whether the split entrypoints can plan over the current whitelist:
+    /// `false` once it outgrows [`Self::max_split_venues`], when
+    /// [`Self::swap_split`] reverts `TooManyVenues`.
+    pub async fn is_split_available(&self) -> Result<bool> {
+        let data = self
+            .call_router(abi::IS_SPLIT_AVAILABLE, &[], &CallOverrides::default())
+            .await?;
+        abi::as_bool(&abi::decode_values("bool", &data)?[0])
+    }
+
+    /// Largest whitelist the split entrypoints can plan over.
+    pub async fn max_split_venues(&self) -> Result<U256> {
+        let data = self
+            .call_router(abi::MAX_SPLIT_VENUES, &[], &CallOverrides::default())
+            .await?;
+        abi::as_u256(&abi::decode_values("uint256", &data)?[0])
+    }
+
     //-----------//
     // Internals //
     //-----------//
@@ -522,7 +541,9 @@ impl PropAmmRouter {
         args: &[Value],
         opts: &QuoteOptions,
     ) -> Result<Quote> {
-        let overrides = self.resolve_overrides(opts).await?;
+        let overrides = self
+            .resolve_overrides(&opts.overrides, opts.skip_bebop_default)
+            .await?;
         let data = self.call_router(signature, args, &overrides).await?;
         let values = abi::decode_values("uint256,address", &data)?;
         Ok(Quote {
@@ -556,13 +577,17 @@ impl PropAmmRouter {
     /// snapshot's block number and timestamp are attached only alongside
     /// overrides — venues revert when the simulated block context doesn't
     /// match their pushed state.
-    async fn resolve_overrides(&self, opts: &QuoteOptions) -> Result<CallOverrides> {
+    async fn resolve_overrides(
+        &self,
+        overrides: &QuoteOverrides,
+        skip_bebop_default: bool,
+    ) -> Result<CallOverrides> {
         // Source-backed arms own an Arc (a cheap pointer clone); the
         // caller-supplied snapshot is borrowed in place. `owned` keeps the Arc
         // alive so both resolve to a single `&OverridesSnapshot`, with no deep
         // copy of the caller's snapshot.
         let owned;
-        let snapshot: &OverridesSnapshot = match &opts.overrides {
+        let snapshot: &OverridesSnapshot = match overrides {
             QuoteOverrides::Skip => return Ok(CallOverrides::default()),
             QuoteOverrides::Attached => {
                 owned = self.overrides.get_overrides().await?;
@@ -579,7 +604,7 @@ impl PropAmmRouter {
             snapshot,
             &ToStateOverrideOptions {
                 pamms: None,
-                skip_bebop_default: opts.skip_bebop_default,
+                skip_bebop_default,
             },
         );
         if state.is_empty() {
@@ -596,6 +621,85 @@ impl PropAmmRouter {
             }),
         })
     }
+}
+
+/// One router `Swapped` event.
+#[derive(Debug, Clone, Copy)]
+struct SwappedEvent {
+    sender: Address,
+    token_in: Address,
+    token_out: Address,
+    amount_in: U256,
+    amount_out: U256,
+    recipient: Address,
+    market_maker: Address,
+}
+
+/// The router's swap events in a set of logs, in log order.
+struct RouterSwapLogs {
+    swaps: Vec<SwappedEvent>,
+    fee: Option<FeeCharged>,
+}
+
+/// Decode the `Swapped` and `FrontendFeeCharged` events `router` emitted;
+/// other contracts' logs (tokens, venues) are skipped. A swap charges its fee
+/// once, so a second `FrontendFeeCharged` fails.
+fn decode_swap_logs<'a>(
+    router: Address,
+    logs: impl IntoIterator<Item = &'a RpcLogInfo>,
+) -> Result<RouterSwapLogs> {
+    let swapped_topic = abi::event_topic(abi::SWAPPED_EVENT);
+    let fee_topic = abi::event_topic(abi::FRONTEND_FEE_CHARGED_EVENT);
+
+    let mut swaps = Vec::new();
+    let mut fee = None;
+    for log in logs {
+        if log.address != router {
+            continue;
+        }
+        let Some(topic0) = log.topics.first() else {
+            continue;
+        };
+        if *topic0 == swapped_topic {
+            // Indexed: (sender, tokenIn, tokenOut); data: (amountIn,
+            // amountOut, recipient, marketMaker).
+            let [_, sender, token_in, token_out] = log.topics.as_slice() else {
+                return Err(Error::Abi(format!(
+                    "Swapped has {} topics, expected 4",
+                    log.topics.len()
+                )));
+            };
+            let values = abi::decode_values("uint256,uint256,address,address", &log.data)?;
+            swaps.push(SwappedEvent {
+                sender: abi::topic_as_address(sender),
+                token_in: abi::topic_as_address(token_in),
+                token_out: abi::topic_as_address(token_out),
+                amount_in: abi::as_u256(&values[0])?,
+                amount_out: abi::as_u256(&values[1])?,
+                recipient: abi::as_address(&values[2])?,
+                market_maker: abi::as_address(&values[3])?,
+            });
+        } else if *topic0 == fee_topic {
+            if fee.is_some() {
+                return Err(Error::Abi(
+                    "router emitted more than one FrontendFeeCharged event".into(),
+                ));
+            }
+            // FrontendFeeCharged: feeRecipient is indexed (topic 1),
+            // feeAmount is the only data field.
+            let recipient = log
+                .topics
+                .get(1)
+                .map(abi::topic_as_address)
+                .ok_or_else(|| Error::Abi("FrontendFeeCharged missing topic".into()))?;
+            let values = abi::decode_values("uint256", &log.data)?;
+            fee = Some(FeeCharged {
+                recipient,
+                amount: abi::as_u256(&values[0])?,
+            });
+        }
+    }
+    Ok(RouterSwapLogs { swaps, fee })
 }
 
 /// Venue-restriction mode resolved from an options' `venues` field.

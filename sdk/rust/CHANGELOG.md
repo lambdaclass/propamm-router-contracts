@@ -2,6 +2,43 @@
 
 All notable changes to the Rust SDK (`propamm`) are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Split swaps.** `PropAmmRouter::swap_split` / `swap_split_with` /
+  `swap_split_and_wait` / `swap_split_and_wait_with` send `swapSplitV1` (or
+  `swapSplitWithFeeV1` when `SplitSwapOptions::frontend_fee` is set), which
+  plans the split on-chain over the whole whitelist: up to `MAX_LEGS` (5)
+  propAMM legs plus one coalesced Uniswap V3 leg for the remainder.
+  `wait_for_split_swap` decodes every router `Swapped` event into
+  `SplitSwapResult::legs` (gross per-leg amounts, execution order) and reports
+  the net `amount_out` (the legs' sum minus the frontend fee).
+- `PropAmmRouter::quote_split` / `quote_split_with`, which simulate a split
+  swap with `eth_simulateV1` under the same state and block overrides `quote`
+  uses and return `SplitQuote` (net `amount_out`, legs, `gas_used`, pinned
+  `block_number`). With overrides the simulation builds on the parent of the
+  snapshot's block, otherwise on `latest`. The simulated account must hold
+  `amount_in` of `token_in`; RPCs without `eth_simulateV1` fail with a
+  specific error.
+- `is_split_available()` and `max_split_venues()` views.
+- `swapSplitV1: 6,000,000` and `swapSplitWithFeeV1: 6,200,000` default gas
+  limits.
+- Types `SplitSwapOptions`, `SplitSwapResult`, `SplitLeg`, `SplitQuote` and
+  `SplitQuoteOptions` in `propamm::router`.
+- `examples/quote_split.rs`.
+
+### Changed
+
+- `wait_for_swap` now rejects split swaps, pointing to `wait_for_split_swap`,
+  instead of reporting the first leg as the whole swap: it fails with
+  `Error::InvalidInput` when the receipt carries more than one router
+  `Swapped` event, or when the transaction calls `swapSplitV1` /
+  `swapSplitWithFeeV1` on the router directly. It now also fetches the
+  transaction (one extra RPC call). A one-leg split sent through another
+  contract still cannot be detected. It also fails on a receipt with more
+  than one router `FrontendFeeCharged` event.
+
 ## [1.12.1] - 2026-12-02
 
 ### Fixed

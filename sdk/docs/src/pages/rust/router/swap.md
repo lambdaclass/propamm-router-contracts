@@ -113,6 +113,7 @@ named venue is cheapest; the all-venues requote is highest):
 | all (no `venues`) | 4,500,000 | 4,700,000 |
 | several | 4,500,000 | 4,700,000 |
 | one | 2,100,000 | 2,200,000 |
+| split (`swap_split`) | 6,000,000 | 6,200,000 |
 
 The bound covers every whitelisted venue's costliest quote, the costliest
 execution path (a venue under-fills and the Uniswap fallback runs), and the fee
@@ -148,3 +149,95 @@ let params = SwapParams {
     amount_out_min: apply_slippage(quote.amount_out, 50)?, // quote - 0.5%
 };
 ```
+
+## Split swaps
+
+`swap_split` splits one exact-input swap across the whitelisted venues instead
+of routing it through the single best one. The router plans the split
+**on-chain** in the same transaction: it probes every whitelisted venue,
+places up to `MAX_LEGS` (5) propAMM legs, and sends any remainder, plus the
+input of any leg that fails at execution, to Uniswap V3 as one coalesced
+leg. It takes the same [`SwapParams`](/rust/types#swapparams) as `swap` and
+returns the transaction hash; `swap_split_and_wait` also waits and decodes
+the legs.
+
+```rust
+pub async fn swap_split(&self, params: &SwapParams) -> Result<H256>
+pub async fn swap_split_with(&self, params: &SwapParams, opts: &SplitSwapOptions) -> Result<H256>
+pub async fn swap_split_and_wait(&self, params: &SwapParams) -> Result<SplitSwapResult>
+pub async fn swap_split_and_wait_with(&self, params: &SwapParams, opts: &SplitSwapOptions) -> Result<SplitSwapResult>
+pub async fn wait_for_split_swap(&self, hash: H256) -> Result<SplitSwapResult>
+```
+
+```rust
+use propamm::common::helpers::{apply_slippage, deadline_in, parse_units};
+use propamm::common::tokens::{USDC, WETH};
+use propamm::router::SwapParams;
+
+let amount_in = parse_units("50000", 6)?;
+let quote = router.quote_split(USDC, WETH, amount_in).await?; // simulates from the signer
+
+router.approve(USDC, amount_in).await?;
+let result = router
+    .swap_split_and_wait(&SwapParams {
+        token_in: USDC,
+        token_out: WETH,
+        amount_in,
+        amount_out_min: apply_slippage(quote.amount_out, 30)?, // set it tight, see below
+        recipient: me,
+        deadline: deadline_in(300),
+    })
+    .await?;
+for leg in &result.legs {
+    println!("{:#x}: {} -> {}", leg.venue, leg.amount_in, leg.amount_out);
+}
+```
+
+[`SplitSwapOptions`](/rust/types#splitswapoptions) has only `frontend_fee`
+and `gas_limit`; there is no `venues` option, since a split always plans over
+the whole whitelist. With `frontend_fee` set the call goes through
+`swapSplitWithFeeV1`, and `amount_out_min` is the **net** minimum after the
+fee.
+
+### Legs and fees
+
+The router emits one `Swapped` event per executed leg, in execution order,
+with the Uniswap remainder last (its `venue` is
+[`fallback_swap_router()`](/rust/router/views#fallback-swap-router)).
+[`wait_for_split_swap`](/rust/router/wait_for_swap#wait-for-split-swap)
+decodes them into [`SplitSwapResult`](/rust/types#splitswapresult):
+
+- `legs[i].amount_out` is the leg's **gross** output, as emitted.
+- `amount_out` is the **net** amount delivered to `recipient`: the sum of the
+  legs' outputs minus `fee.amount` (`fee` comes from `FrontendFeeCharged`).
+- `amount_in` is the sum of the legs' inputs, which equals the swapped input.
+
+### Set `amount_out_min` tight
+
+The plan is recomputed at execution, so the executed legs can differ from a
+[`quote_split`](/rust/router/quote#quote-split) simulation. A leg that fails
+at execution has its input absorbed into the Uniswap remainder, which is
+floored only by the aggregate shortfall against `amount_out_min`. That
+shortfall is zero whenever the legs that filled already clear
+`amount_out_min`, so the merged slice is exposed to MEV in the common case.
+`amount_out_min` is the only protection: derive it from a fresh quote with a
+small slippage.
+
+### Availability
+
+Split swaps revert `TooManyVenues` once the whitelist grows past the router's
+[`max_split_venues()`](/rust/router/views#max-split-venues). Check
+[`is_split_available()`](/rust/router/views#is-split-available) first:
+
+```rust
+if !router.is_split_available().await? {
+    // fall back to router.swap(...)
+}
+```
+
+### Gas
+
+Split swaps attach the `swapSplitV1` / `swapSplitWithFeeV1` gas limits from
+the [table above](#gas-limits). Set
+[`SplitSwapOptions::gas_limit`](/rust/types#splitswapoptions) to override it
+for a call.

@@ -98,3 +98,26 @@ pub async fn paused(&self) -> Result<bool>
 Whether swaps are paused. Quote functions remain callable while paused.
 
 **Returns** `Result<bool>`
+
+## is_split_available
+
+```rust
+pub async fn is_split_available(&self) -> Result<bool>
+```
+
+Whether [split swaps](/rust/router/swap#split-swaps) can run: `false` once
+the whitelist has grown past `max_split_venues()`, at which point
+`swap_split` reverts `TooManyVenues`. Every other entrypoint is unaffected.
+
+**Returns** `Result<bool>`
+
+## max_split_venues
+
+```rust
+pub async fn max_split_venues(&self) -> Result<U256>
+```
+
+The largest whitelist a split swap will plan over (20 by default, set by the
+router's admin).
+
+**Returns** `Result<U256>`

@@ -11,6 +11,8 @@ pub mod error;
 pub mod overrides;
 pub mod prices;
 pub mod router;
+#[cfg(test)]
+mod test_support;
 pub(crate) mod ws;
 
 pub use client::{CallOverrides, ContractClient};
