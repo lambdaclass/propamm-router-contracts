@@ -181,9 +181,7 @@ contract PropAMMRouterSplitForkTest is ForkGate {
         console2.log(string.concat("RESULT|quote_split_live_quoted|", vm.toString(quoted)));
         console2.log(string.concat("RESULT|quote_split_live_delivered|", vm.toString(amountOut)));
 
-        // forge-std assertions revert on failure, so a skip here can only
-        // follow comparisons that all held.
-        if (quotedPropAmmLegs == 0 && executedPropAmmLegs == 0) {
+        if (!failed() && quotedPropAmmLegs == 0 && executedPropAmmLegs == 0) {
             vm.skip(true, "neither the live quote nor the swap placed a propAMM leg at this fork block");
         }
     }
