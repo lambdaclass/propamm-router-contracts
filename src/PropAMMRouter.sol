@@ -67,7 +67,7 @@ contract PropAMMRouter is
     /// storage layout append-only.
     EnumerableSet.AddressSet private _whitelistedVenues;
     /// @notice Largest whitelist `swapSplitV1` / `swapSplitWithFeeV1` will plan
-    /// over. Past it both revert `TooManyVenues` rather than truncate, because
+    /// over. Past it both, and `quoteSplitV1`, revert `TooManyVenues` rather than truncate, because
     /// `EnumerableSet` ordering shifts on removal and a truncated probe set would
     /// be nondeterministic. Check `isSplitAvailable()` before listing a venue.
     /// Set to `DEFAULT_MAX_SPLIT_VENUES` (20) by `initialize` on a fresh deploy
@@ -1437,11 +1437,11 @@ contract PropAMMRouter is
     /// keep up with a growing whitelist without a contract upgrade; planning gas
     /// grows with the whitelist (two probes per venue plus an insertion sort), so
     /// raise it deliberately. Lowering it below `whitelistedVenueCount()` makes
-    /// both split entrypoints revert `TooManyVenues` and `isSplitAvailable()`
-    /// return false; no other entrypoint is affected.
+    /// both split entrypoints and `quoteSplitV1` revert `TooManyVenues` and
+    /// `isSplitAvailable()` return false; no other entrypoint is affected.
     ///
     /// `0` is allowed, as a split-only off switch: while any venue is listed,
-    /// both split entrypoints revert `TooManyVenues`. With an EMPTY whitelist a
+    /// both split entrypoints and `quoteSplitV1` revert `TooManyVenues`. With an EMPTY whitelist a
     /// split still runs and routes the whole order through Uniswap V3, exactly as
     /// it does under any cap. This setter sits behind a delayed role, so `0` is a
     /// deliberate way to retire the split, not an emergency brake — `pause()` is
@@ -1475,7 +1475,7 @@ contract PropAMMRouter is
     /// Uniswap fallback engages — no funds are stranded.
     ///
     /// Listing past `maxSplitVenues` disables `swapSplitV1` / `swapSplitWithFeeV1`
-    /// entirely (they start reverting `TooManyVenues`) without affecting this or any
+    /// and `quoteSplitV1` entirely (they start reverting `TooManyVenues`) without affecting this or any
     /// other venue's use in `swapV1` / `quoteV1`. Check `isSplitAvailable()` first if
     /// splitting should stay available, or raise the cap with `setMaxSplitVenues`.
     /// @param venue The venue address to whitelist.

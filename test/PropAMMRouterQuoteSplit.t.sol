@@ -11,6 +11,7 @@ import {MockWETH} from "./mocks/MockWETH.sol";
 import {MockCappedPropAMM} from "./mocks/MockCappedPropAMM.sol";
 import {MockFillablePropAMM} from "./mocks/MockFillablePropAMM.sol";
 import {MockConcaveUniswap} from "./mocks/MockConcaveUniswap.sol";
+import {IPropAMMFillable} from "../src/interfaces/IPropAMMFillable.sol";
 import {ETH_SENTINEL, WETH} from "../src/libraries/Constants.sol";
 import "../src/libraries/Errors.sol";
 
@@ -249,9 +250,10 @@ contract PropAMMRouterQuoteSplitTest is Test {
 
     function test_quoteSplit_acceptsAmountAtUint128() public {
         uint256 max = type(uint128).max;
-        (, IPropAMMRouter.QuotedLeg[] memory legs) = router.quoteSplitV1(address(tin), address(tout), max);
+        (uint256 quoted, IPropAMMRouter.QuotedLeg[] memory legs) = router.quoteSplitV1(address(tin), address(tout), max);
         assertEq(legs.length, 1);
         _assertLeg(legs[0], address(uni), max, _uniOut(max));
+        assertEq(quoted, _uniOut(max));
     }
 
     function test_quoteSplit_revertsPastVenueCap() public {
@@ -263,15 +265,25 @@ contract PropAMMRouterQuoteSplitTest is Test {
         router.quoteSplitV1(address(tin), address(tout), 1e18);
     }
 
-    /// @dev A call that breaks both the venue cap and the token check gets
-    /// the swap's error, so quote and swap agree on which check runs first.
-    function test_quoteSplit_checksTheCapBeforeTheTokensLikeTheSwap() public {
+    /// @dev With the venue cap broken, a call that also breaks the amount or
+    /// token check gets the swap's error: amount, then cap, then tokens.
+    function test_quoteSplit_checksInTheSwapsOrder() public {
         router.setMaxSplitVenues(0);
         router.addVenue(address(0xD0000));
+        uint256 tooBig = uint256(type(uint128).max) + 1;
+
+        vm.expectRevert(ZeroAmount.selector);
+        router.swapSplitV1(address(tin), address(tin), 0, 0, recipient, block.timestamp);
+        vm.expectRevert(ZeroAmount.selector);
+        router.quoteSplitV1(address(tin), address(tin), 0);
+
+        vm.expectRevert(abi.encodeWithSelector(AmountTooLarge.selector, tooBig));
+        router.swapSplitV1(address(tin), address(tin), tooBig, 0, recipient, block.timestamp);
+        vm.expectRevert(abi.encodeWithSelector(AmountTooLarge.selector, tooBig));
+        router.quoteSplitV1(address(tin), address(tin), tooBig);
 
         vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 1));
         router.swapSplitV1(address(tin), address(tin), 1e18, 0, recipient, block.timestamp);
-
         vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 1));
         router.quoteSplitV1(address(tin), address(tin), 1e18);
     }
@@ -300,24 +312,32 @@ contract PropAMMRouterQuoteSplitTest is Test {
         assertEq(quoted, 1050e18);
     }
 
+    /// @dev The venue probe and the remainder quote must both see WETH, and the
+    /// remainder must use the WETH pair's fee tier, not the sentinel's.
     function test_quoteSplit_ethSentinelQuotesAsWeth() public {
         vm.etch(WETH, address(new MockWETH()).code);
-        _fillable(300e18, 315e18);
+        address a = _fillable(300e18, 315e18);
+        router.setPairFee(WETH, address(tout), 500);
+        router.setPairFee(address(tin), WETH, 100);
 
         (uint256 viaWethIn, IPropAMMRouter.QuotedLeg[] memory wethInLegs) =
             router.quoteSplitV1(WETH, address(tout), 1000e18);
+        vm.expectCall(a, abi.encodeCall(IPropAMMFillable.quoteFillable, (WETH, address(tout), 1000e18)));
         (uint256 viaEthIn, IPropAMMRouter.QuotedLeg[] memory ethInLegs) =
             router.quoteSplitV1(ETH_SENTINEL, address(tout), 1000e18);
         assertEq(uni.lastQuoteTokenIn(), WETH, "ETH-in remainder not quoted as WETH");
+        assertEq(uni.lastQuoteFee(), 500, "ETH-in remainder not quoted at the WETH pair's fee");
         assertEq(viaEthIn, viaWethIn);
         assertEq(abi.encode(ethInLegs), abi.encode(wethInLegs));
         assertEq(ethInLegs.length, 2);
 
         (uint256 viaWethOut, IPropAMMRouter.QuotedLeg[] memory wethOutLegs) =
             router.quoteSplitV1(address(tin), WETH, 1000e18);
+        vm.expectCall(a, abi.encodeCall(IPropAMMFillable.quoteFillable, (address(tin), WETH, 1000e18)));
         (uint256 viaEthOut, IPropAMMRouter.QuotedLeg[] memory ethOutLegs) =
             router.quoteSplitV1(address(tin), ETH_SENTINEL, 1000e18);
         assertEq(uni.lastQuoteTokenOut(), WETH, "ETH-out remainder not quoted as WETH");
+        assertEq(uni.lastQuoteFee(), 100, "ETH-out remainder not quoted at the WETH pair's fee");
         assertEq(viaEthOut, viaWethOut);
         assertEq(abi.encode(ethOutLegs), abi.encode(wethOutLegs));
     }

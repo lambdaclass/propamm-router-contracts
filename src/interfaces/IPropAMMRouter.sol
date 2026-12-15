@@ -344,7 +344,8 @@ interface IPropAMMRouter {
 
     /// @notice False once the whitelist has outgrown the router's
     /// `maxSplitVenues`, i.e. once `swapSplitV1` / `swapSplitWithFeeV1` would
-    /// revert `TooManyVenues`. Every other entrypoint is unaffected. Check this
+    /// revert `TooManyVenues`. `quoteSplitV1` reverts with them; every other
+    /// entrypoint is unaffected. Check this
     /// before calling `addVenue` if splitting must stay available.
     /// @return True if the whitelist is small enough for `swapSplitV1` /
     /// `swapSplitWithFeeV1` to plan over it.

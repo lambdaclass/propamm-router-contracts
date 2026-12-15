@@ -39,7 +39,8 @@ pub const SWAP_SPLIT_WITH_FEE: &str =
 pub const QUOTE: &str = "quoteV1(address,address,uint256)";
 pub const QUOTE_VENUE: &str = "quoteVenueV1(address,address,address,uint256)";
 pub const QUOTE_SELECTED_VENUES: &str = "quoteSelectedVenuesV1(address[],address,address,uint256)";
-/// Quotes `swapSplitV1`: the planned legs and their outputs, moving no funds.
+/// Quotes `swapSplitV1`: the planned legs and their outputs. Never pulls, sends
+/// or approves tokens; call it through `eth_call`.
 pub const QUOTE_SPLIT: &str = "quoteSplitV1(address,address,uint256)";
 
 // Views

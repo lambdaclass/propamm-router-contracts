@@ -132,31 +132,33 @@ contract PropAMMRouterSplitForkTest is ForkGate {
     /// @dev The quote runs with the router funded, as the README's Kipseli
     /// caveat tells off-chain callers to do with a `stateDiff`; the funding is
     /// rolled back before the swap so the swap's own pull is the only balance.
-    /// Skips when the quote places no propAMM leg: an all-Uniswap plan would
-    /// pass without exercising the propAMM half. Assumes no propAMM leg trades
-    /// the fallback pool, which would move the remainder's price. The swap
-    /// takes no minimum, so a quote it does not honour fails an assertion
-    /// below instead of reverting.
+    /// The swap always runs and takes no minimum, so a quote it does not honour
+    /// fails an assertion instead of reverting. Skips only when neither the
+    /// quote nor the swap placed a propAMM leg, where the comparison would not
+    /// exercise the propAMM half. Assumes no propAMM leg trades the fallback
+    /// pool, which would move the remainder's price.
     function test_quoteSplitMatchesLiveSwap() public {
         uint256 snap = vm.snapshotState();
         _setUSDCBalance(address(router), IERC20(USDC).balanceOf(address(router)) + SPLIT_AMOUNT);
         (uint256 quoted, IPropAMMRouter.QuotedLeg[] memory legs) = router.quoteSplitV1(USDC, WETH, SPLIT_AMOUNT);
         require(vm.revertToState(snap), "revertToState failed");
 
-        uint256 propAmmLegs;
-        for (uint256 i = 0; i < legs.length; i++) {
-            if (legs[i].venue != UNISWAP_ROUTER_02) propAmmLegs++;
-        }
-        console2.log(string.concat("RESULT|quote_split_live_propamm_legs|", vm.toString(propAmmLegs)));
-        if (propAmmLegs == 0) {
-            vm.skip(true, "the live quote places no propAMM leg at this fork block");
-            return;
-        }
-
         vm.recordLogs();
         vm.prank(taker);
         uint256 amountOut = router.swapSplitV1(USDC, WETH, SPLIT_AMOUNT, 0, taker, block.timestamp + 300);
         Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256 quotedPropAmmLegs;
+        for (uint256 i = 0; i < legs.length; i++) {
+            if (legs[i].venue != UNISWAP_ROUTER_02) quotedPropAmmLegs++;
+        }
+        uint256 executedPropAmmLegs = _countPropAmmLegs(logs);
+        console2.log(string.concat("RESULT|quote_split_live_quoted_propamm_legs|", vm.toString(quotedPropAmmLegs)));
+        console2.log(string.concat("RESULT|quote_split_live_executed_propamm_legs|", vm.toString(executedPropAmmLegs)));
+        if (quotedPropAmmLegs == 0 && executedPropAmmLegs == 0) {
+            vm.skip(true, "neither the live quote nor the swap placed a propAMM leg at this fork block");
+            return;
+        }
 
         uint256 n;
         uint256 sum;
@@ -179,7 +181,6 @@ contract PropAMMRouterSplitForkTest is ForkGate {
         assertEq(sum, quoted, "quote != sum of its legs");
         assertGe(amountOut, quoted, "swap delivered less than the quote");
 
-        console2.log(string.concat("RESULT|quote_split_live_legs|", vm.toString(legs.length)));
         console2.log(string.concat("RESULT|quote_split_live_quoted|", vm.toString(quoted)));
         console2.log(string.concat("RESULT|quote_split_live_delivered|", vm.toString(amountOut)));
     }

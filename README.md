@@ -31,7 +31,7 @@ Venues are identified **by address**: the proprietary AMM routers (FermiSwap, Ki
 - `quoteV1(tokenIn, tokenOut, amount)`: quotes every venue (the proprietary AMMs and the Uniswap V3 fallback) and returns the best `amountOut` along with the venue address that produced it. Reverts `NoQuotesAvailable` if every venue is skipped or reverts.
 - `quoteVenueV1(venue, tokenIn, tokenOut, amount)`: quotes a single venue by address. Reverts `UnknownVenue` for any address that is neither a proprietary AMM nor the SwapRouter02 fallback, and bubbles up any underlying venue revert.
 - `quoteSelectedVenuesV1(venues, tokenIn, tokenOut, amountIn)`: quotes only the caller-supplied `venues` subset and returns the best `(bestAmountOut, bestVenue)`. Venues that revert (including non-whitelisted addresses) are skipped; reverts `NoQuotesAvailable` if none of them can be priced.
-- `quoteSplitV1(tokenIn, tokenOut, amountIn)`: quotes `swapSplitV1` without moving funds. Returns `(amountOut, legs)`, where each leg is `(venue, amountIn, amountOut)`. See [Quoting a split](#quoting-a-split) below.
+- `quoteSplitV1(tokenIn, tokenOut, amountIn)`: quotes `swapSplitV1`, never pulling, sending or approving tokens. Returns `(amountOut, legs)`, where each leg is `(venue, amountIn, amountOut)`. See [Quoting a split](#quoting-a-split) below.
 
 The Uniswap V3 fallback prices and swaps at a per-pair fee tier, resolved on every quote and swap: the per-pair override for that pair if one exists, otherwise the global `fallbackFee` (`3000`, i.e. the 0.30% tier, by default). Callers never pass a fee. An `UPGRADER_ROLE` holder sets overrides with `setPairFee(tokenA, tokenB, fee)` or `setPairFees(tokenA[], tokenB[], fee[])` (order-independent; `fee == 0` clears an override), and retunes the global default with `setFallbackFee` — all without a contract upgrade. This lets stablecoin pairs use their tight tier (e.g. USDC/USDT at `100`) while volatile pairs keep `3000`/`10000`. Query the effective tier with `resolvedFee(tokenIn, tokenOut)` and the raw override with `getPairFee(tokenA, tokenB)`.
 
@@ -98,8 +98,9 @@ choice, so a split executes **at most 6 legs total** (5 propAMM + 1 coalesced Un
 `swapSplitV1` / `swapSplitWithFeeV1` stop working: `isSplitAvailable()` returns `false`
 once the whitelist outgrows that bound, and past it the split entrypoints revert
 `TooManyVenues` rather than silently probing an arbitrary subset (`EnumerableSet` ordering
-shifts on removal, so "the first 20" would be nondeterministic across calls). Every other
-entrypoint (`swapV1`, `quoteV1`, ...) is unaffected by the whitelist size. **Listing a
+shifts on removal, so "the first 20" would be nondeterministic across calls).
+`quoteSplitV1` reverts the same way; every other entrypoint (`swapV1`, `quoteV1`, ...) is
+unaffected by the whitelist size. **Listing a
 venue past `maxSplitVenues` with `addVenue` disables both split entrypoints** — check
 `isSplitAvailable()` first if you plan to keep splitting available.
 
@@ -108,7 +109,7 @@ constant), so an `UPGRADER_ROLE` holder can retune it with `setMaxSplitVenues(ne
 under the role's 7-day delay, without an upgrade. Each change emits
 `MaxSplitVenuesUpdated(oldMax, newMax)`. Planning gas grows with the whitelist (two probes
 per venue plus a sort), so raise it deliberately. `0` is accepted as a split-only off
-switch: while any venue is listed, both split entrypoints revert `TooManyVenues` (with an
+switch: while any venue is listed, both split entrypoints and `quoteSplitV1` revert `TooManyVenues` (with an
 empty whitelist a split still runs, entirely through Uniswap V3). Because it is delayed,
 it is a way to retire the split, not an emergency brake; use `pause()` for that.
 
@@ -134,6 +135,7 @@ events one to one.
 router's balance. Give the router `amountIn` more of the token it sells (WETH when
 `tokenIn` is the ETH sentinel) through a `stateDiff` override (see
 [Kipseli quote caveat](#kipseli-quote-caveat)), or Kipseli drops out of the quoted plan.
+A venue whose quote depends on any other effect of the pull can still plan differently.
 The quote is gross of frontend fees: `swapSplitWithFeeV1` charges `fee.bps` on the gross
 its legs actually deliver.
 
