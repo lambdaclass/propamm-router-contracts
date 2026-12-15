@@ -112,3 +112,66 @@ subset = await router.quote(
     ETH_SENTINEL, USDC, parse_ether("1"), QuoteOptions(venues=[FERMI, BEBOP])
 )
 ```
+
+## quote_split
+
+Quote a [split swap](/python/router/swap#split-swaps). The router has no
+on-chain split quote, so `quote_split` **simulates the swap itself** with
+`eth_simulateV1`, from `opts.account`, in one simulated block.
+
+```python
+async def quote_split(
+    self,
+    token_in: str,
+    token_out: str,
+    amount_in: int,
+    opts: SplitQuoteOptions | None = None,
+) -> SplitQuote
+```
+
+```python
+from propamm import SplitQuoteOptions
+from propamm.common.tokens import USDC, WETH
+
+quote = await router.quote_split(
+    USDC, WETH, 50_000 * 10**6, SplitQuoteOptions(account="0x...")  # holds >= 50,000 USDC
+)
+print(quote.amount_out, quote.gas_used)
+for leg in quote.legs:
+    print(leg.venue, leg.amount_in, leg.amount_out)
+```
+
+**Returns** [`SplitQuote`](/python/types#splitquote). `amount_out` is the swap's
+return value, net of the fee when `opts.frontend_fee` is set. `legs` are the
+router's `Swapped` events from the simulated swap, in order, with gross
+amounts. `gas_used` is the simulated swap's gas, and `block_number` is the
+overridden block number when overrides applied.
+
+How the simulation is built:
+
+- **Overrides.** It uses the same pAMM state overrides and block number/time as
+  [`quote`](#opts-optional), resolved from `opts.overrides` /
+  `opts.bebop_default`. With overrides, the simulated block builds on the
+  parent of the overrides' block. With `overrides=None` (or no snapshot) it
+  builds on `latest` with no state or block overrides.
+- **Calls.** ERC-20 input runs `approve(router, 0)`, then
+  `approve(router, amount_in)` (USDT rejects a non-zero to non-zero approve),
+  then the swap. Native ETH input (`ETH_SENTINEL`) runs only the swap, with
+  `value = amount_in`. The swap is `swapSplitV1`, or `swapSplitWithFeeV1` with
+  `opts.frontend_fee`. It uses `amount_out_min = 0`, `recipient = account`, and
+  a deadline one hour past the simulated block time.
+- **Account.** It defaults to the client's signer. A read-only client must pass
+  `SplitQuoteOptions.account`. The simulation runs with `validation: false`, so
+  no nonce or gas-fee checks apply, but balances are real: **the account must
+  hold `amount_in` of `token_in`** (plus the ETH for an ETH-input swap).
+
+**Errors.** A reverted swap raises the router's named `RevertError` (e.g.
+`IdenticalTokens()`), the same error type as `quote`. An RPC that does not
+implement `eth_simulateV1` raises a `ClientError` saying so; ethrex is one such
+node. A response whose return value does not equal the legs' output minus the
+fee also raises a `ClientError`.
+
+**A quote is one block's plan.** The router re-plans the split when the swap
+executes, so the executed legs can differ from the quoted ones.
+`amount_out_min` is the only protection; derive it tightly from
+`quote.amount_out` (see [Split swaps](/python/router/swap#split-swaps)).

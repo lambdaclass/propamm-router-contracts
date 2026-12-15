@@ -8,19 +8,26 @@ calls ``swapV1``, and so on.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from typing import Any
 
 from eth_abi import decode as abi_decode
+from eth_abi.exceptions import DecodingError
 from eth_typing import ChecksumAddress
 from eth_utils import to_checksum_address
 from web3.constants import ADDRESS_ZERO
-from web3.logs import DISCARD
 
-from ..client import ContractClient
+from ..client import GAS_LIMIT_BY_FUNCTION, ContractClient
 from ..common.helpers import parse_address
 from ..common.tokens import ETH_SENTINEL
-from ..error import InvalidInputError, MissingEventError, RevertError, TransactionRevertedError
+from ..error import (
+    ClientError,
+    InvalidInputError,
+    MissingEventError,
+    RevertError,
+    TransactionRevertedError,
+)
 from ..overrides import (
     BEACON_GENESIS_TS,
     SECS_PER_SLOT,
@@ -29,7 +36,7 @@ from ..overrides import (
     OverridesWsSource,
     to_state_override,
 )
-from .abi import ERC20_ABI, ROUTER_ABI, name_error
+from .abi import ERC20_ABI, ROUTER_ABI, decode_event, function_selector, name_error
 
 #: Maximum frontend fee accepted by the router, in bps.
 MAX_FEE_BPS = 100
@@ -135,6 +142,81 @@ class SwapOptions:
     gas_limit: int | None = None
 
 
+@dataclass
+class SplitSwapOptions:
+    """Per-swap options for :meth:`PropAmmRouter.swap_split`.
+
+    There is no ``venues`` field: a split always plans over the whole whitelist.
+    """
+
+    #: Optional frontend fee skimmed from the output; routes through
+    #: ``swapSplitWithFeeV1`` (validated before sending).
+    frontend_fee: FrontendFee | None = None
+    #: Explicit gas limit (gas units) for the transaction. Overrides the
+    #: hardcoded per-function default.
+    gas_limit: int | None = None
+
+
+@dataclass
+class SplitLeg:
+    """One executed leg of a split swap, from its router ``Swapped`` event."""
+
+    #: The propAMM venue that filled the leg, or the Uniswap fallback router
+    #: for the remainder leg.
+    venue: ChecksumAddress
+    #: Input routed through this leg.
+    amount_in: int
+    #: Output of this leg, gross of any frontend fee.
+    amount_out: int
+
+
+@dataclass
+class SplitSwapResult:
+    """Decoded outcome of a mined split swap (one ``Swapped`` event per leg)."""
+
+    hash: str
+    receipt: Any
+    #: Sum of the legs' inputs.
+    amount_in: int
+    #: Output delivered to the recipient: the legs' gross output minus the fee.
+    amount_out: int
+    #: Executed legs in execution order; the Uniswap remainder, if any, is last.
+    legs: list[SplitLeg]
+    recipient: ChecksumAddress
+    #: Present when the swap charged a frontend fee (``FrontendFeeCharged``).
+    fee: FeeCharged | None = None
+
+
+@dataclass
+class SplitQuoteOptions:
+    """Per-call options for :meth:`PropAmmRouter.quote_split`."""
+
+    #: Override source for this call, with the same semantics as
+    #: ``QuoteOptions.overrides``.
+    overrides: Any = _ATTACHED
+    #: Inject the Bebop default slot when no Bebop entry is present.
+    bebop_default: bool = True
+    #: Address the swap is simulated from; it must hold ``amount_in`` of
+    #: ``token_in``. Defaults to the client's signer.
+    account: str | None = None
+    #: Simulate ``swapSplitWithFeeV1`` with this fee (validated first).
+    frontend_fee: FrontendFee | None = None
+
+
+@dataclass
+class SplitQuote:
+    """Result of a simulated split swap (:meth:`PropAmmRouter.quote_split`)."""
+
+    #: Output the recipient would receive; net of the fee when one is set.
+    amount_out: int
+    #: The legs the simulation executed, in execution order.
+    legs: list[SplitLeg]
+    #: Gas used by the simulated swap call.
+    gas_used: int
+    #: The overridden block number, when overrides applied.
+    block_number: int | None = None
+
+
 # Quote function name per venue-restriction mode.
 _QUOTE_FUNCS = {
     "all": "quoteV1",
@@ -148,6 +230,12 @@ _SWAP_FUNCS = {
     "single": ("swapViaVenueV1", "swapViaVenueWithFeeV1"),
     "selected": ("swapViaSelectedVenuesV1", "swapViaSelectedVenuesWithFeeV1"),
 }
+
+# Split swap function names (plain / frontend-fee).
+_SPLIT_FUNCS = ("swapSplitV1", "swapSplitWithFeeV1")
+
+# Seconds past the simulated block time that `quote_split` sets as the deadline.
+_SPLIT_QUOTE_DEADLINE_SECS = 3600
 
 
 class PropAmmRouter:
@@ -245,6 +333,88 @@ class PropAmmRouter:
             reverse=True,
         )
 
+    async def quote_split(
+        self,
+        token_in: str,
+        token_out: str,
+        amount_in: int,
+        opts: SplitQuoteOptions | None = None,
+    ) -> SplitQuote:
+        """Quote a split swap by simulating it with ``eth_simulateV1``.
+
+        The router has no on-chain split quote, so this simulates the real swap
+        (``swapSplitV1``, or ``swapSplitWithFeeV1`` with ``opts.frontend_fee``)
+        from ``opts.account`` in one block, carrying the same state and block
+        overrides as :meth:`quote`. ERC-20 input is approved first (to zero,
+        then ``amount_in``) inside the simulation; the account must hold
+        ``amount_in`` of ``token_in``. The swap uses ``amount_out_min = 0`` and
+        delivers to the account.
+
+        The quote is one block's plan: the router re-plans the split when the
+        swap executes, so the legs can differ, and ``amount_out_min`` is the
+        only protection. Raises the router's named :class:`RevertError` when
+        the simulated swap reverts, and :class:`ClientError` when the RPC lacks
+        ``eth_simulateV1``.
+        """
+        opts = opts or SplitQuoteOptions()
+        account = opts.account if opts.account is not None else self.client.signer_address
+        if account is None:
+            raise InvalidInputError(
+                "quote_split simulates from an account: set SplitQuoteOptions.account "
+                "or use a client with a signer"
+            )
+        account = parse_address(account)
+
+        overrides = await self._resolve_overrides(
+            QuoteOptions(overrides=opts.overrides, bebop_default=opts.bebop_default)
+        )
+        block_time = overrides.get("block_timestamp") if overrides else None
+        now = block_time if block_time is not None else int(time.time())
+        params = SwapParams(
+            token_in=token_in,
+            token_out=token_out,
+            amount_in=amount_in,
+            amount_out_min=0,
+            recipient=account,
+            deadline=now + _SPLIT_QUOTE_DEADLINE_SECS,
+        )
+        swap = self._split_function(params, opts.frontend_fee)
+
+        if _eq(token_in, ETH_SENTINEL):
+            calls = [(swap, amount_in)]
+        else:
+            # USDT-style tokens reject a non-zero -> non-zero approve, so reset first.
+            erc20 = self.client.contract(token_in, ERC20_ABI)
+            calls = [
+                (erc20.functions.approve(self.address, 0), 0),
+                (erc20.functions.approve(self.address, amount_in), 0),
+                (swap, 0),
+            ]
+
+        results = await self.client.simulate(calls, sender=account, **(overrides or {}))
+        result = results[-1]
+        if not result.success:
+            raise _named_revert(result.revert or RevertError("execution reverted"))
+        if len(result.return_data) != 32:
+            raise ClientError(
+                f"simulated {swap.fn_name} returned {len(result.return_data)} bytes, expected 32"
+            )
+        (amount_out,) = abi_decode(["uint256"], result.return_data)
+        legs, _, fee = self._split_outcome(result.logs)
+        if not legs:
+            raise ClientError(f"simulated {swap.fn_name} emitted no router Swapped event")
+        net = sum(leg.amount_out for leg in legs) - (fee.amount if fee else 0)
+        if amount_out != net:
+            raise ClientError(
+                f"simulated {swap.fn_name} returned {amount_out}, but its legs net {net}"
+            )
+        return SplitQuote(
+            amount_out=amount_out,
+            legs=legs,
+            gas_used=result.gas_used,
+            block_number=overrides.get("block_number") if overrides else None,
+        )
+
     # ------ Swaps ------
     # ETH input: when `token_in` is `ETH_SENTINEL` the router expects
     # `msg.value == amount_in`; the bindings attach it automatically. ERC-20
@@ -282,26 +452,36 @@ class PropAmmRouter:
         """Wait until a swap is mined and decode its outcome from the router's events.
 
         Decodes ``Swapped`` (and, when present, ``FrontendFeeCharged``). Raises
-        if the transaction reverted or emitted no ``Swapped`` event.
+        if the transaction reverted or emitted no ``Swapped`` event, and
+        :class:`InvalidInputError` for a split swap (use
+        :meth:`wait_for_split_swap`): one that calls the router's split
+        entrypoints directly, or any transaction with several router ``Swapped``
+        events. A one-leg split routed through another contract cannot be told
+        apart from a plain swap.
         """
         receipt = await self.client.wait_for_transaction(tx_hash)
         if receipt["status"] != 1:
             raise TransactionRevertedError(tx_hash, receipt)
 
-        swapped = self._extract_event_from_receipt("Swapped", receipt)
-        if swapped is None:
+        # A split leg's Swapped amount is gross of the fee, a plain swap's is net,
+        # so a one-leg split with a fee would decode with the wrong amount_out.
+        tx = await self.client.get_transaction(tx_hash)
+        if tx["to"] is not None and _eq(tx["to"], self.address):
+            if _as_bytes(tx["input"])[:4] in {function_selector(name) for name in _SPLIT_FUNCS}:
+                raise InvalidInputError(
+                    f"transaction {tx_hash} is a split swap, decode it with wait_for_split_swap"
+                )
+
+        swapped = self._router_events("Swapped", receipt["logs"])
+        if not swapped:
             raise MissingEventError(tx_hash, "Swapped")
-
-        fee_event = self._extract_event_from_receipt("FrontendFeeCharged", receipt)
-        if fee_event is not None:
-            fee = FeeCharged(
-                recipient=to_checksum_address(fee_event["args"]["feeRecipient"]),
-                amount=fee_event["args"]["feeAmount"],
+        if len(swapped) > 1:
+            raise InvalidInputError(
+                f"transaction {tx_hash} emitted {len(swapped)} router Swapped events: "
+                "it is a split swap, decode it with wait_for_split_swap"
             )
-        else:
-            fee = None
 
-        args = swapped["args"]
+        args = swapped[0]
         return SwapResult(
             hash=tx_hash,
             receipt=receipt,
@@ -309,8 +489,66 @@ class PropAmmRouter:
             amount_out=args["amountOut"],
             executed_venue=to_checksum_address(args["marketMaker"]),
             recipient=to_checksum_address(args["recipient"]),
+            fee=self._fee_charged(receipt["logs"]),
+        )
+
+    async def swap_split(self, params: SwapParams, opts: SplitSwapOptions | None = None) -> str:
+        """Split the swap across up to ``MAX_LEGS`` venues, planned on-chain.
+
+        Sends ``swapSplitV1``, or ``swapSplitWithFeeV1`` when
+        ``opts.frontend_fee`` is set. The router probes every whitelisted venue,
+        fills up to ``MAX_LEGS`` propAMM legs and routes any remainder (plus the
+        input of any leg that fails) to Uniswap V3 as one leg.
+        ``params.amount_out_min`` (net of the fee) bounds the total output and
+        is the only protection against a worse plan at execution time.
+        """
+        opts = opts or SplitSwapOptions()
+        function = self._split_function(params, opts.frontend_fee)
+        value = params.amount_in if _eq(params.token_in, ETH_SENTINEL) else None
+        return await self._send(function, value, self.gas_limit_for_split(opts))
+
+    async def swap_split_and_wait(
+        self, params: SwapParams, opts: SplitSwapOptions | None = None
+    ) -> SplitSwapResult:
+        """Same as :meth:`swap_split`, but waits for the receipt and decodes the legs."""
+        return await self.wait_for_split_swap(await self.swap_split(params, opts))
+
+    async def wait_for_split_swap(self, tx_hash: str) -> SplitSwapResult:
+        """Wait until a split swap is mined and decode every leg from the router's events.
+
+        Each router ``Swapped`` event is one leg, in execution order;
+        ``FrontendFeeCharged`` (when present) is the fee. Raises if the
+        transaction reverted or emitted no ``Swapped`` event.
+        """
+        receipt = await self.client.wait_for_transaction(tx_hash)
+        if receipt["status"] != 1:
+            raise TransactionRevertedError(tx_hash, receipt)
+
+        legs, recipient, fee = self._split_outcome(receipt["logs"])
+        if not legs:
+            raise MissingEventError(tx_hash, "Swapped")
+        return SplitSwapResult(
+            hash=tx_hash,
+            receipt=receipt,
+            amount_in=sum(leg.amount_in for leg in legs),
+            amount_out=sum(leg.amount_out for leg in legs) - (fee.amount if fee else 0),
+            legs=legs,
+            recipient=recipient,
             fee=fee,
         )
+
+    def gas_limit_for_split(self, opts: SplitSwapOptions | None = None) -> int:
+        """The gas limit :meth:`swap_split` attaches for these options.
+
+        ``opts.gas_limit`` when set, else the hardcoded default for
+        ``swapSplitV1`` / ``swapSplitWithFeeV1`` from ``GAS_LIMIT_BY_FUNCTION``.
+        No RPC call.
+        """
+        opts = opts or SplitSwapOptions()
+        if opts.gas_limit is not None:
+            return opts.gas_limit
+        plain, with_fee = _SPLIT_FUNCS
+        return GAS_LIMIT_BY_FUNCTION[with_fee if opts.frontend_fee else plain]
 
     # ------ ERC-20 ------
 
@@ -354,6 +592,16 @@ class PropAmmRouter:
     async def paused(self) -> bool:
         return await self._contract.functions.paused().call()
 
+    async def is_split_available(self) -> bool:
+        """Whether split swaps can run: ``False`` once the whitelist exceeds
+        ``max_split_venues`` (both split entrypoints then revert ``TooManyVenues``).
+        """
+        return await self._contract.functions.isSplitAvailable().call()
+
+    async def max_split_venues(self) -> int:
+        """Largest whitelist a split swap will plan over."""
+        return await self._contract.functions.maxSplitVenues().call()
+
     # ------ Internals ------
 
     async def _send(
@@ -365,13 +613,77 @@ class PropAmmRouter:
         except RevertError as error:
             raise _named_revert(error) from error
 
-    def _extract_event_from_receipt(self, name: str, receipt: Any) -> dict | None:
-        """First log of ``name`` emitted by this router (web3 decodes the args)."""
-        events = getattr(self._contract.events, name)().process_receipt(receipt, errors=DISCARD)
-        for event in events:
-            if _eq(event["address"], self.address):
-                return event
-        return None
+    def _split_function(self, params: SwapParams, fee: FrontendFee | None) -> Any:
+        """The ``swapSplitV1`` call, or ``swapSplitWithFeeV1`` with ``fee`` (validated)."""
+        args = params._values()
+        if fee is not None:
+            _validate_fee(fee)
+            args.append((fee.bps, parse_address(fee.recipient)))
+        plain, with_fee = _SPLIT_FUNCS
+        return getattr(self._contract.functions, with_fee if fee else plain)(*args)
+
+    def _router_events(self, name: str, logs: list) -> list[dict[str, Any]]:
+        """Args of every ``name`` event this router emitted, in log order.
+
+        Takes receipt logs (``HexBytes`` fields) or ``eth_simulateV1`` logs (hex
+        strings) alike; logs from other contracts and other events are skipped.
+        """
+        events = []
+        for log in logs:
+            if not _eq(log["address"], self.address):
+                continue
+            try:
+                args = decode_event(
+                    name, [_as_bytes(topic) for topic in log["topics"]], _as_bytes(log["data"])
+                )
+            except (ValueError, DecodingError) as exc:
+                raise ClientError(f"router emitted a malformed {name} log: {exc}") from exc
+            if args is not None:
+                events.append(args)
+        return events
+
+    def _fee_charged(self, logs: list) -> FeeCharged | None:
+        """The ``FrontendFeeCharged`` event, if the router emitted one."""
+        fees = self._router_events("FrontendFeeCharged", logs)
+        if len(fees) > 1:
+            raise InvalidInputError(
+                f"expected at most one router FrontendFeeCharged event, got {len(fees)}: "
+                "the transaction holds more than one swap"
+            )
+        if not fees:
+            return None
+        return FeeCharged(
+            recipient=to_checksum_address(fees[0]["feeRecipient"]), amount=fees[0]["feeAmount"]
+        )
+
+    def _split_outcome(
+        self, logs: list
+    ) -> tuple[list[SplitLeg], ChecksumAddress | None, FeeCharged | None]:
+        """A split swap's legs, recipient and fee from its logs.
+
+        No legs means no router ``Swapped`` event (recipient is then ``None``);
+        the caller decides how to fail.
+        """
+        swapped = self._router_events("Swapped", logs)
+        legs = [
+            SplitLeg(
+                venue=to_checksum_address(args["marketMaker"]),
+                amount_in=args["amountIn"],
+                amount_out=args["amountOut"],
+            )
+            for args in swapped
+        ]
+        swaps = {
+            (args["sender"], args["tokenIn"], args["tokenOut"], args["recipient"])
+            for args in swapped
+        }
+        if len(swaps) > 1:
+            raise InvalidInputError(
+                "router Swapped events disagree on sender, tokens or recipient: "
+                "the transaction holds more than one swap"
+            )
+        recipient = to_checksum_address(swapped[0]["recipient"]) if swapped else None
+        return legs, recipient, self._fee_charged(logs)
 
     async def _resolve_snapshot(self, opts: QuoteOptions) -> OverridesSnapshot | None:
         """Resolve a quote's override options down to a single snapshot.
@@ -465,3 +777,10 @@ def _named_revert(error: RevertError) -> RevertError:
 
 def _eq(a: str, b: str) -> bool:
     return a.lower() == b.lower()
+
+
+def _as_bytes(value: bytes | str) -> bytes:
+    """Log fields as bytes: receipts carry ``HexBytes``, ``eth_simulateV1`` hex strings."""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    return bytes.fromhex(value[2:] if value.startswith(("0x", "0X")) else value)

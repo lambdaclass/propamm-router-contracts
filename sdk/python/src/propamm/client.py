@@ -9,6 +9,7 @@ fills that gap with a raw request and re-shapes reverts into :class:`RevertError
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from eth_account.signers.local import LocalAccount
@@ -41,6 +42,9 @@ RECEIPT_TIMEOUT_SECONDS = 120
 #: the Uniswap fallback runs), plus the fee skim, scaled for 63/64 gas forwarding.
 #: Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every venue added to
 #: the whitelist adds its quote cost to the all-venue tiers.
+#:
+#: The split entries (``swapSplitV1``, ``swapSplitWithFeeV1``) are provisional
+#: and were not measured this way.
 GAS_LIMIT_BY_FUNCTION: dict[str, int] = {
     "swapV1": 4_500_000,
     "swapWithFeeV1": 4_700_000,
@@ -48,7 +52,27 @@ GAS_LIMIT_BY_FUNCTION: dict[str, int] = {
     "swapViaSelectedVenuesWithFeeV1": 4_700_000,
     "swapViaVenueV1": 2_100_000,
     "swapViaVenueWithFeeV1": 2_200_000,
+    "swapSplitV1": 6_000_000,
+    "swapSplitWithFeeV1": 6_200_000,
 }
+
+#: JSON-RPC "method not found": the node does not implement the method.
+_METHOD_NOT_FOUND = -32601
+
+
+@dataclass
+class SimulatedCall:
+    """One call's outcome from :meth:`ContractClient.simulate`."""
+
+    success: bool
+    #: The call's return data (empty when it reverted; see ``revert``).
+    return_data: bytes
+    gas_used: int
+    #: The call's logs as the node returned them (``address``/``topics``/``data``
+    #: as hex strings), in emission order.
+    logs: list[dict[str, Any]]
+    #: Set when the call reverted, carrying the node's message and revert payload.
+    revert: RevertError | None = None
 
 
 class ContractClient:
@@ -107,11 +131,7 @@ class ContractClient:
             tx["from"] = self.signer_address
 
         params: list[Any] = [tx, "latest"]
-        block_overrides: dict[str, str] = {}
-        if block_number is not None:
-            block_overrides["number"] = hex(block_number)
-        if block_timestamp is not None:
-            block_overrides["time"] = hex(block_timestamp)
+        block_overrides = _block_overrides(block_number, block_timestamp)
         if block_overrides:
             params.extend([state_override or {}, block_overrides])
         elif state_override:
@@ -124,6 +144,73 @@ class ContractClient:
         if result is None:
             raise ClientError("eth_call returned no result")
         return bytes(self.w3.to_bytes(hexstr=result))
+
+    async def simulate(
+        self,
+        calls: list[tuple[AsyncContractFunction, int]],
+        *,
+        sender: str,
+        state_override: dict[str, Any] | None = None,
+        block_number: int | None = None,
+        block_timestamp: int | None = None,
+    ) -> list[SimulatedCall]:
+        """``eth_simulateV1`` a sequence of calls in one simulated block.
+
+        Each entry is ``(function, value_wei)``, sent from ``sender`` in order,
+        each seeing the previous calls' state changes. State and block overrides
+        apply to the simulated block, like :meth:`call_with_overrides`. Runs with
+        ``validation: false`` (no nonce, fee or base-fee checks), but balances are
+        real: ``sender`` must hold whatever the calls spend.
+
+        The simulated block builds on ``latest``, or on block
+        ``block_number - 1`` when ``block_number`` is overridden: the simulated
+        number must exceed the base block's, so ``latest`` fails once the node
+        has imported that block. A node that lacks the parent block errors.
+
+        Raises :class:`ClientError` when the node does not implement
+        ``eth_simulateV1`` or rejects the request. A reverted call is not an
+        exception here: it comes back with ``success=False`` and ``revert`` set.
+        """
+        simulated: list[dict[str, Any]] = []
+        for function, value in calls:
+            call: dict[str, Any] = {
+                "from": sender,
+                "to": function.address,
+                "data": function._encode_transaction_data(),
+            }
+            if value:
+                call["value"] = hex(value)
+            simulated.append(call)
+
+        block: dict[str, Any] = {"calls": simulated}
+        block_overrides = _block_overrides(block_number, block_timestamp)
+        if block_overrides:
+            block["blockOverrides"] = block_overrides
+        if state_override:
+            block["stateOverrides"] = state_override
+        payload = {"blockStateCalls": [block], "validation": False}
+
+        base = hex(block_number - 1) if block_number is not None else "latest"
+        response = await self.w3.provider.make_request("eth_simulateV1", [payload, base])
+        error = response.get("error")
+        if error:
+            if isinstance(error, dict) and error.get("code") == _METHOD_NOT_FOUND:
+                raise ClientError(
+                    "this RPC does not support eth_simulateV1, which quote_split needs"
+                )
+            message = error.get("message", error) if isinstance(error, dict) else error
+            raise ClientError(f"eth_simulateV1 failed: {message}")
+
+        result = response.get("result")
+        if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+            raise ClientError("eth_simulateV1 did not return exactly one simulated block")
+        results = result[0].get("calls")
+        if not isinstance(results, list) or len(results) != len(simulated):
+            got = len(results) if isinstance(results, list) else "no"
+            raise ClientError(
+                f"eth_simulateV1 returned {got} call results for {len(simulated)} calls"
+            )
+        return [_parse_simulated_call(raw) for raw in results]
 
     async def send(
         self,
@@ -175,6 +262,59 @@ class ContractClient:
         return await self.w3.eth.wait_for_transaction_receipt(
             tx_hash, timeout=RECEIPT_TIMEOUT_SECONDS
         )
+
+    async def get_transaction(self, tx_hash: str) -> Any:
+        """The transaction itself (``to``, ``input``, ...), as the node returns it."""
+        return await self.w3.eth.get_transaction(tx_hash)
+
+
+def _block_overrides(block_number: int | None, block_timestamp: int | None) -> dict[str, str]:
+    """The ``{number, time}`` block override, keeping only the fields that are set."""
+    overrides: dict[str, str] = {}
+    if block_number is not None:
+        overrides["number"] = hex(block_number)
+    if block_timestamp is not None:
+        overrides["time"] = hex(block_timestamp)
+    return overrides
+
+
+def _parse_simulated_call(raw: Any) -> SimulatedCall:
+    """Parse one ``eth_simulateV1`` call result, rejecting anything malformed."""
+    if not isinstance(raw, dict):
+        raise ClientError(f"eth_simulateV1 returned a malformed call result: {raw!r}")
+    try:
+        status = int(raw["status"], 16)
+        return_data = bytes.fromhex(_strip_0x(raw["returnData"]))
+        gas_used = int(raw["gasUsed"], 16)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ClientError(f"eth_simulateV1 returned a malformed call result: {raw!r}") from exc
+    logs = raw.get("logs")
+    if not isinstance(logs, list):
+        raise ClientError(f"eth_simulateV1 call result has no logs list: {raw!r}")
+    if status not in (0, 1):
+        raise ClientError(f"eth_simulateV1 returned an unknown call status {raw['status']}")
+
+    revert: RevertError | None = None
+    if status == 0:
+        error = raw.get("error")
+        revert = (
+            _revert_from_rpc_error(error)
+            if isinstance(error, dict)
+            else RevertError("execution reverted")
+        )
+        if revert.data is None and return_data:
+            revert = RevertError(revert.message, return_data)
+    return SimulatedCall(
+        success=status == 1,
+        return_data=return_data,
+        gas_used=gas_used,
+        logs=logs,
+        revert=revert,
+    )
+
+
+def _strip_0x(value: str) -> str:
+    return value[2:] if value.startswith(("0x", "0X")) else value
 
 
 def _revert_data(exc: ContractLogicError) -> bytes | None:

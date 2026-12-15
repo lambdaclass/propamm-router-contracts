@@ -98,3 +98,32 @@ async def paused(self) -> bool
 Whether swaps are paused. Quote functions remain callable while paused.
 
 **Returns** `bool`
+
+## is_split_available
+
+```python
+async def is_split_available(self) -> bool
+```
+
+Whether [split swaps](/python/router/swap#split-swaps) can run. `False` once
+the whitelist exceeds `max_split_venues`, at which point `swapSplitV1` /
+`swapSplitWithFeeV1` revert `TooManyVenues`. Every other entrypoint is
+unaffected.
+
+```python
+if await router.is_split_available():
+    tx_hash = await router.swap_split(params)
+```
+
+**Returns** `bool`
+
+## max_split_venues
+
+```python
+async def max_split_venues(self) -> int
+```
+
+The largest whitelist a split swap will plan over (20 by default; settable by
+governance).
+
+**Returns** `int`

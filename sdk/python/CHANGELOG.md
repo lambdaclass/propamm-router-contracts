@@ -2,6 +2,49 @@
 
 All notable changes to the Python SDK (`propamm`) are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Split (multi-leg) swaps.** `PropAmmRouter.swap_split(params, opts=None)`
+  sends `swapSplitV1`, or `swapSplitWithFeeV1` when
+  `SplitSwapOptions.frontend_fee` is set. The router plans the split on-chain
+  across the whole whitelist: up to `MAX_LEGS` propAMM legs plus one Uniswap V3
+  remainder leg. `SplitSwapOptions` has only `frontend_fee` and `gas_limit`
+  (no `venues`).
+- `wait_for_split_swap(tx_hash)` and `swap_split_and_wait(params, opts=None)`
+  return a `SplitSwapResult`. It holds every leg as a `SplitLeg`
+  (`venue`, `amount_in`, gross `amount_out`) in execution order, plus
+  `amount_in` (sum of the legs), the net `amount_out` (the legs' output minus
+  the fee) and `fee` as a `FeeCharged`. It raises if the legs disagree on
+  sender, tokens or recipient, or if more than one `FrontendFeeCharged` was
+  emitted.
+- `quote_split(token_in, token_out, amount_in, opts=None)` quotes a split by
+  simulating it with `eth_simulateV1`. It approves the router (ERC-20 input),
+  then swaps from `SplitQuoteOptions.account`, which defaults to the signer and
+  must hold `amount_in`. The simulation uses the same Titan state and block
+  overrides as `quote`, on top of the parent of the overrides' block. It
+  returns a `SplitQuote` (`amount_out`, `legs`, `gas_used`, `block_number`).
+  Reverts surface as the router's named `RevertError`. An RPC without
+  `eth_simulateV1` raises a `ClientError` that says so.
+- `ContractClient.simulate(calls, *, sender, ...)` (one `eth_simulateV1`
+  block, returning a `SimulatedCall` per call) and
+  `ContractClient.get_transaction(tx_hash)`.
+- `is_split_available()` and `max_split_venues()` views.
+- `gas_limit_for_split(opts=None)`, plus `swapSplitV1` (6,000,000) and
+  `swapSplitWithFeeV1` (6,200,000) in `GAS_LIMIT_BY_FUNCTION`.
+
+### Changed
+
+- **`wait_for_swap` refuses split swaps** with an `InvalidInputError` that
+  points to `wait_for_split_swap`. It catches two cases: a receipt with more
+  than one router `Swapped` event, and a transaction that calls
+  `swapSplitV1` / `swapSplitWithFeeV1` on the router directly. Previously it
+  reported the first leg as the whole swap. A one-leg split with a fee would
+  also have reported the gross amount as `amount_out`. `wait_for_swap` now
+  also fetches the transaction. A one-leg split routed through another
+  contract still cannot be told apart from a plain swap.
+
 ## [1.12.1] - 2026-12-02
 
 ### Fixed
