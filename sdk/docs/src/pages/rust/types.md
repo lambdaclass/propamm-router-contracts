@@ -178,8 +178,9 @@ pub struct SplitSwapResult {
 ```
 
 - `amount_in` — the sum of the legs' inputs.
-- `amount_out` — **net** output delivered to the recipient: the legs' gross
-  outputs minus `fee.amount`.
+- `amount_out` — the legs' gross outputs minus `fee.amount`, as emitted. For
+  a fee split whose output token takes a cut on transfer, the recipient
+  receives less: the router measures that amount but does not emit it.
 - `legs` — every executed leg, in execution order (the Uniswap remainder
   last).
 - `recipient` — who received `token_out` (shared by every leg).
@@ -200,10 +201,12 @@ pub struct SplitQuote {
 }
 ```
 
-- `amount_out` — the swap's return value, net of the fee when one is set.
+- `amount_out` — the swap's return value: what the recipient would receive,
+  net of the fee when one is set.
 - `legs` — the legs the router planned for the simulated block, in order.
 - `gas_used` — gas used by the simulated swap call.
-- `block_number` — the overridden block number, when overrides applied.
+- `block_number` — the simulated block's number as the node reported it,
+  when overrides applied.
 
 ## SplitQuoteOptions
 

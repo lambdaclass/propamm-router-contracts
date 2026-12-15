@@ -142,17 +142,27 @@ A runnable version lives in `examples/quote_split.rs`
 [`Result<SplitQuote>`](/rust/types#splitquote)
 
 - `amount_out`: the swap's return value, **net** of the fee when
-  `frontend_fee` is set.
+  `frontend_fee` is set. The router measures it as the recipient's balance
+  change, so for an output token that takes a cut on transfer it is below the
+  legs' outputs minus the fee.
 - `legs`: the simulated legs in execution order, with gross outputs.
 - `gas_used`: gas used by the simulated swap call.
-- `block_number`: the block the simulation was pinned to, when overrides
-  applied.
+- `block_number`: the simulated block's number as the node reported it, when
+  overrides applied.
 
 When the simulated swap reverts, `quote_split` fails with the router's named
 error (e.g. `TooManyVenues`, `ZeroAmount`) as `Error::Revert`, the same error
-`quote` returns. It also fails if the node's result is malformed: a different
-number of call results than calls sent, or a return value that does not equal
-the legs' outputs minus the fee.
+`quote` returns. A failed approval fails as `Error::Revert` naming the step
+(`approve(router, 0)` or `approve(router, amount_in)`), as does an approval
+returning `false`; an approval returning nothing (USDT) is accepted.
+
+`quote_split` also checks that the node simulated the requested trade, and
+fails with `Error::Abi` otherwise: one result per call sent; every leg from
+and to the account, with the requested `token_in` and `token_out`; leg inputs
+summing to `amount_in`; a `FrontendFeeCharged` event exactly when
+`frontend_fee` is set, to its recipient, and after every leg; a return value
+no larger than the legs' outputs minus the fee; and, with overrides, a
+simulated block numbered as the snapshot's.
 
 ### A simulation, not a commitment
 

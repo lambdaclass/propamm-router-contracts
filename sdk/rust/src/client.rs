@@ -62,11 +62,12 @@ pub struct CallOverrides {
 /// venue added to the whitelist adds its quote cost to the all-venue tiers.
 ///
 /// The split entries cannot be bounded that way: split planning gas grows with
-/// the order size, so no fixed limit covers every order. They are the most gas
-/// a split needed in repeated runs against the live 14-venue whitelist with
-/// Titan's pAMM state (~6.3M, a $1M USDC↔WETH order), scaled for 63/64
-/// forwarding, plus 15% headroom. Larger orders need more ($2.5M took
-/// 7.7M–23M): pass an explicit gas limit for them.
+/// the order size and the whitelist, so no fixed limit covers every order.
+/// They are the most gas a split needed in repeated USDC↔WETH runs against the
+/// live 14-venue whitelist with Titan's pAMM state (~6.3M, a $1M order),
+/// scaled for 63/64 forwarding, plus 15% headroom. Larger orders need more
+/// ($2.5M took 7.7M–23.2M, median 10.4M), and EIP-7825 caps a transaction at
+/// 16,777,216 gas, so a split above that cannot execute at all.
 fn gas_limit_for(signature: &str) -> Option<u64> {
     Some(match signature {
         abi::SWAP => 4_500_000,
@@ -98,6 +99,15 @@ pub(crate) struct SimulatedCall {
     pub value: Option<U256>,
 }
 
+/// Outcome of a one-block simulation.
+#[derive(Debug)]
+pub(crate) struct SimulatedBlock {
+    /// The simulated block's number, when the node reports one.
+    pub number: Option<u64>,
+    /// One result per call, in order.
+    pub calls: Vec<SimulatedCallResult>,
+}
+
 /// Outcome of one simulated call.
 #[derive(Debug)]
 pub(crate) struct SimulatedCallResult {
@@ -111,15 +121,21 @@ pub(crate) struct SimulatedCallResult {
 }
 
 impl SimulatedCallResult {
-    /// A failed call as [`Error::Revert`]. Nodes put the revert payload in
+    /// A failed call's message and revert payload. Nodes put the payload in
     /// `error.data` and may leave `returnData` empty, so prefer the former.
-    pub fn revert_error(&self) -> Error {
+    pub fn failure(&self) -> (String, Option<Vec<u8>>) {
         let (message, data) = match &self.error {
             Some((message, data)) => (message.clone(), data.clone()),
             None => ("execution failed".to_string(), None),
         };
         let data =
             data.or_else(|| (!self.return_data.is_empty()).then(|| self.return_data.clone()));
+        (message, data)
+    }
+
+    /// A failed call as [`Error::Revert`].
+    pub fn revert_error(&self) -> Error {
+        let (message, data) = self.failure();
         Error::Revert { message, data }
     }
 }
@@ -259,49 +275,13 @@ impl ContractClient {
         calls: &[SimulatedCall],
         overrides: &CallOverrides,
         base_block: Option<u64>,
-    ) -> Result<Vec<SimulatedCallResult>> {
+    ) -> Result<SimulatedBlock> {
         let response = self
             .client
             .send_request(simulate_request(calls, overrides, base_block))
             .await?;
         parse_simulate_response(response, calls.len())
     }
-
-    /// The destination and calldata of a transaction
-    /// (`eth_getTransactionByHash`). Fails if the node does not know it.
-    pub(crate) async fn transaction_call(&self, hash: H256) -> Result<(Option<Address>, Vec<u8>)> {
-        let request = RpcRequest::new(
-            "eth_getTransactionByHash",
-            Some(vec![json!(format!("{hash:#x}"))]),
-        );
-        let transaction: Value = self.client.send_request_parsed(request).await?;
-        parse_transaction_call(hash, &transaction)
-    }
-}
-
-/// Read `to` (null for a contract creation) and `input` from an
-/// `eth_getTransactionByHash` result.
-fn parse_transaction_call(hash: H256, transaction: &Value) -> Result<(Option<Address>, Vec<u8>)> {
-    if transaction.is_null() {
-        return Err(Error::Client(EthClientError::Custom(format!(
-            "transaction {hash:#x} not found"
-        ))));
-    }
-    let malformed = |what: &str| Error::Abi(format!("transaction {hash:#x}: {what}"));
-    let to = match &transaction["to"] {
-        Value::Null => None,
-        Value::String(text) => Some(
-            Address::from_str(text.trim_start_matches("0x"))
-                .map_err(|e| malformed(&format!("invalid `to`: {e}")))?,
-        ),
-        _ => return Err(malformed("non-string `to`")),
-    };
-    let input = transaction["input"]
-        .as_str()
-        .and_then(|text| text.strip_prefix("0x"))
-        .ok_or_else(|| malformed("missing or non-hex `input`"))?;
-    let input = hex::decode(input).map_err(|e| malformed(&format!("invalid `input`: {e}")))?;
-    Ok((to, input))
 }
 
 const SIMULATE_METHOD: &str = "eth_simulateV1";
@@ -349,10 +329,7 @@ fn simulate_request(
 /// Decode an `eth_simulateV1` response for a one-block request of
 /// `expected_calls` calls. Every field the SDK reads is required: a malformed
 /// result fails instead of defaulting.
-fn parse_simulate_response(
-    response: RpcResponse,
-    expected_calls: usize,
-) -> Result<Vec<SimulatedCallResult>> {
+fn parse_simulate_response(response: RpcResponse, expected_calls: usize) -> Result<SimulatedBlock> {
     let result = match response {
         RpcResponse::Success(success) => success.result,
         RpcResponse::Error(failure) if failure.error.code == METHOD_NOT_FOUND => {
@@ -380,6 +357,16 @@ fn parse_simulate_response(
     let [block] = blocks.as_slice() else {
         return Err(malformed(&format!("{} blocks, expected 1", blocks.len())));
     };
+    let number = match block.get("number").filter(|n| !n.is_null()) {
+        Some(number) => Some(
+            number
+                .as_str()
+                .and_then(|text| text.strip_prefix("0x"))
+                .and_then(|text| u64::from_str_radix(text, 16).ok())
+                .ok_or_else(|| malformed(&format!("an invalid block number {number}")))?,
+        ),
+        None => None,
+    };
     let calls = block["calls"]
         .as_array()
         .ok_or_else(|| malformed("a block without calls"))?;
@@ -389,7 +376,13 @@ fn parse_simulate_response(
             calls.len()
         )));
     }
-    calls.iter().map(parse_simulated_call).collect()
+    Ok(SimulatedBlock {
+        number,
+        calls: calls
+            .iter()
+            .map(parse_simulated_call)
+            .collect::<Result<_>>()?,
+    })
 }
 
 fn parse_simulated_call(call: &Value) -> Result<SimulatedCallResult> {

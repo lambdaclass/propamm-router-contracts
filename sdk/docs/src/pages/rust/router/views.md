@@ -105,9 +105,11 @@ Whether swaps are paused. Quote functions remain callable while paused.
 pub async fn is_split_available(&self) -> Result<bool>
 ```
 
-Whether [split swaps](/rust/router/swap#split-swaps) can run: `false` once
-the whitelist has grown past `max_split_venues()`, at which point
-`swap_split` reverts `TooManyVenues`. Every other entrypoint is unaffected.
+Whether the whitelist fits within `max_split_venues()`: `false` once it has
+grown past it, at which point [split swaps](/rust/router/swap#split-swaps)
+revert `TooManyVenues`. Every other entrypoint is unaffected. It only compares
+those two sizes: while the router is paused, both split entrypoints revert
+`EnforcedPause()` regardless (check [`paused`](#paused)).
 
 **Returns** `Result<bool>`
 

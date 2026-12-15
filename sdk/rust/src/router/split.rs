@@ -14,13 +14,16 @@ use super::{
     FeeCharged, FrontendFee, PropAmmRouter, QuoteOverrides, RouterSwapLogs, SwapParams,
     SwappedEvent, abi, decode_revert, decode_swap_logs, encode, validate_fee,
 };
-use crate::client::{CallOverrides, SimulatedCall, SimulatedCallResult, TransactionReceipt};
+use crate::client::{CallOverrides, SimulatedBlock, SimulatedCall, TransactionReceipt};
 use crate::common::tokens::ETH_SENTINEL;
 use crate::error::{Error, Result};
 use abi::Value;
 
 /// How far past the simulated block time a quote's swap deadline sits.
 const QUOTE_DEADLINE_SECS: u64 = 3600;
+
+/// The calls an ERC-20 quote simulates before the swap, in order.
+const APPROVAL_STEPS: [&str; 2] = ["approve(router, 0)", "approve(router, amount_in)"];
 
 /// Per-split-swap options; `Default` mirrors the plain
 /// [`PropAmmRouter::swap_split`]. There is no venue restriction: a split
@@ -55,8 +58,9 @@ pub struct SplitSwapResult {
     pub receipt: TransactionReceipt,
     /// Total input across the legs.
     pub amount_in: U256,
-    /// Output delivered to the recipient: the legs' gross output minus the
-    /// frontend fee.
+    /// The legs' gross output minus the frontend fee, as emitted. For a fee
+    /// split whose output token takes a cut on transfer the recipient
+    /// receives less: the router measures that amount but does not emit it.
     pub amount_out: U256,
     /// Executed legs, in execution order (the Uniswap remainder last).
     pub legs: Vec<SplitLeg>,
@@ -83,13 +87,15 @@ pub struct SplitQuoteOptions {
 /// Result of a simulated split swap.
 #[derive(Debug, Clone)]
 pub struct SplitQuote {
-    /// Output the recipient would receive (net of the fee when one is set).
+    /// The swap's return value: what the recipient would receive, net of
+    /// the fee when one is set.
     pub amount_out: U256,
     /// The legs the router planned for the simulated block, in order.
     pub legs: Vec<SplitLeg>,
     /// Gas the simulated swap call used.
     pub gas_used: u64,
-    /// The overridden block number, when the quote applied pAMM overrides.
+    /// The simulated block's number as the node reported it, when the quote
+    /// applied pAMM overrides.
     pub block_number: Option<u64>,
 }
 
@@ -143,7 +149,11 @@ impl PropAmmRouter {
 
     /// Wait until a split swap is mined and decode every leg from the
     /// router's `Swapped` events (plus `FrontendFeeCharged`, when present).
-    /// Fails if the transaction reverted or emitted no `Swapped` event.
+    /// Fails if the transaction reverted, emitted no `Swapped` event, charged
+    /// a fee before a `Swapped` (a regular fee swap), charged more than one
+    /// fee, or has legs that disagree on sender, tokens or recipient. It
+    /// expects exactly one split: several fee-less splits in one transaction
+    /// (e.g. batched by a wallet contract) cannot be told apart from one.
     pub async fn wait_for_split_swap(&self, hash: H256) -> Result<SplitSwapResult> {
         let receipt = self.client.wait_for_transaction(hash).await?;
         if !receipt.receipt.status {
@@ -153,24 +163,23 @@ impl PropAmmRouter {
             });
         }
 
-        let RouterSwapLogs { swaps, fee } =
-            decode_swap_logs(self.address, receipt.logs.iter().map(|log| &log.log))?;
-        if swaps.is_empty() {
+        let logs = decode_swap_logs(self.address, receipt.logs.iter().map(|log| &log.log))?;
+        if logs.swaps.is_empty() {
             return Err(Error::MissingEvent {
                 hash,
                 event: "Swapped",
             });
         }
-        let totals = split_totals(&swaps, fee.as_ref())?;
+        let totals = split_totals(&logs)?;
 
         Ok(SplitSwapResult {
             hash,
             receipt,
             amount_in: totals.amount_in,
             amount_out: totals.amount_out,
-            legs: legs_of(&swaps),
+            legs: legs_of(&logs.swaps),
             recipient: totals.recipient,
-            fee,
+            fee: logs.fee,
         })
     }
 
@@ -208,7 +217,7 @@ impl PropAmmRouter {
         amount_in: U256,
         opts: &SplitQuoteOptions,
     ) -> Result<SplitQuote> {
-        let (calls, overrides) = self
+        let (account, calls, overrides) = self
             .split_simulation(token_in, token_out, amount_in, opts)
             .await?;
         let block_number = overrides.block.as_ref().and_then(|block| block.number);
@@ -223,8 +232,19 @@ impl PropAmmRouter {
             Some(number) => Some(number - 1),
             None => None,
         };
-        let results = self.client.simulate(&calls, &overrides, base_block).await?;
-        split_quote_from_results(self.address, &results, block_number)
+        let simulated = self.client.simulate(&calls, &overrides, base_block).await?;
+        split_quote_from_simulation(
+            self.address,
+            &simulated,
+            &ExpectedSplit {
+                account,
+                token_in,
+                token_out,
+                amount_in,
+                fee_recipient: opts.frontend_fee.map(|fee| fee.recipient),
+                block_number,
+            },
+        )
     }
 
     /// The calls and overrides a split quote simulates: for ERC-20 input
@@ -237,7 +257,7 @@ impl PropAmmRouter {
         token_out: Address,
         amount_in: U256,
         opts: &SplitQuoteOptions,
-    ) -> Result<(Vec<SimulatedCall>, CallOverrides)> {
+    ) -> Result<(Address, Vec<SimulatedCall>, CallOverrides)> {
         let account = opts
             .account
             .or_else(|| self.client.signer_address())
@@ -286,7 +306,7 @@ impl PropAmmRouter {
             data: swap.calldata,
             value: swap.value,
         });
-        Ok((calls, overrides))
+        Ok((account, calls, overrides))
     }
 }
 
@@ -321,46 +341,138 @@ pub(super) fn split_swap_call(
     })
 }
 
-/// Decode a split quote from the simulated calls: the swap is the last one.
-/// A failed swap surfaces as the router's named revert, and the return value
-/// must equal the legs' gross output minus the fee.
-pub(super) fn split_quote_from_results(
+/// The trade a split quote asked the node to simulate.
+#[derive(Debug)]
+pub(super) struct ExpectedSplit {
+    pub account: Address,
+    pub token_in: Address,
+    pub token_out: Address,
+    pub amount_in: U256,
+    pub fee_recipient: Option<Address>,
+    /// The overridden block number, when overrides applied.
+    pub block_number: Option<u64>,
+}
+
+/// Decode a split quote from the simulated block. Every call must succeed:
+/// a failed approval names its step, a failed swap (the last call) surfaces
+/// as the router's named revert. The swap must be the requested trade, and
+/// its return value can only fall short of the legs' net output (a token
+/// with a transfer cut), never exceed it.
+pub(super) fn split_quote_from_simulation(
     router: Address,
-    results: &[SimulatedCallResult],
-    block_number: Option<u64>,
+    simulated: &SimulatedBlock,
+    expected: &ExpectedSplit,
 ) -> Result<SplitQuote> {
-    let swap = results
-        .last()
+    let mismatch = |what: String| Error::Abi(format!("simulated split swap {what}"));
+    let (swap, approvals) = simulated
+        .calls
+        .split_last()
         .ok_or_else(|| Error::Abi("split simulation returned no calls".into()))?;
+    let steps: &[&str] = if expected.token_in == ETH_SENTINEL {
+        &[]
+    } else {
+        &APPROVAL_STEPS
+    };
+    if approvals.len() != steps.len() {
+        return Err(mismatch(format!(
+            "has {} calls before the swap, expected {}",
+            approvals.len(),
+            steps.len()
+        )));
+    }
+    for (step, approval) in steps.iter().zip(approvals) {
+        let token = expected.token_in;
+        if !approval.success {
+            let (message, data) = approval.failure();
+            return Err(Error::Revert {
+                message: format!("simulated {step} on {token:#x} failed: {message}"),
+                data,
+            });
+        }
+        match approval.return_data.len() {
+            0 => {}
+            32 if U256::from_big_endian(&approval.return_data) == U256::one() => {}
+            32 => {
+                return Err(Error::Revert {
+                    message: format!("simulated {step} on {token:#x} returned false"),
+                    data: Some(approval.return_data.clone()),
+                });
+            }
+            other => {
+                return Err(Error::Abi(format!(
+                    "simulated {step} on {token:#x} returned {other} bytes, expected a bool"
+                )));
+            }
+        }
+    }
+
     if !swap.success {
         return Err(decode_revert(swap.revert_error()));
     }
-
     if swap.return_data.len() != 32 {
-        return Err(Error::Abi(format!(
-            "simulated split swap returned {} bytes, expected one uint256",
+        return Err(mismatch(format!(
+            "returned {} bytes, expected one uint256",
             swap.return_data.len()
         )));
     }
     let amount_out = abi::as_u256(&abi::decode_values("uint256", &swap.return_data)?[0])?;
 
-    let RouterSwapLogs { swaps, fee } = decode_swap_logs(router, &swap.logs)?;
-    if swaps.is_empty() {
-        return Err(Error::Abi(
-            "simulated split swap emitted no router Swapped event".into(),
-        ));
+    let logs = decode_swap_logs(router, &swap.logs)?;
+    if logs.swaps.is_empty() {
+        return Err(mismatch("emitted no router Swapped event".into()));
     }
-    let totals = split_totals(&swaps, fee.as_ref())?;
-    if totals.amount_out != amount_out {
-        return Err(Error::Abi(format!(
-            "simulated split swap returned {amount_out}, but its legs net {}",
+    let totals = split_totals(&logs)?;
+    for (field, wanted, actual) in [
+        ("sender", expected.account, totals.sender),
+        ("tokenIn", expected.token_in, totals.token_in),
+        ("tokenOut", expected.token_out, totals.token_out),
+        ("recipient", expected.account, totals.recipient),
+    ] {
+        if actual != wanted {
+            return Err(mismatch(format!(
+                "has {field} {actual:#x}, expected {wanted:#x}"
+            )));
+        }
+    }
+    if totals.amount_in != expected.amount_in {
+        return Err(mismatch(format!(
+            "split {} of input, expected {}",
+            totals.amount_in, expected.amount_in
+        )));
+    }
+    match (expected.fee_recipient, &logs.fee) {
+        (None, None) => {}
+        (Some(wanted), Some(fee)) if fee.recipient == wanted => {}
+        (Some(wanted), Some(fee)) => {
+            return Err(mismatch(format!(
+                "charged its fee to {:#x}, expected {wanted:#x}",
+                fee.recipient
+            )));
+        }
+        (Some(_), None) => return Err(mismatch("charged no frontend fee".into())),
+        (None, Some(_)) => return Err(mismatch("charged an unrequested frontend fee".into())),
+    }
+    if amount_out > totals.amount_out {
+        return Err(mismatch(format!(
+            "returned {amount_out}, more than its legs net ({})",
             totals.amount_out
         )));
     }
 
+    let block_number = match expected.block_number {
+        Some(wanted) if simulated.number == Some(wanted) => Some(wanted),
+        Some(wanted) => {
+            return Err(mismatch(format!(
+                "ran in block {:?}, expected {wanted}",
+                simulated.number
+            )));
+        }
+        None => None,
+    };
+
     Ok(SplitQuote {
         amount_out,
-        legs: legs_of(&swaps),
+        legs: legs_of(&logs.swaps),
         gas_used: swap.gas_used,
         block_number,
     })
@@ -379,25 +491,34 @@ fn legs_of(swaps: &[SwappedEvent]) -> Vec<SplitLeg> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SplitTotals {
-    pub amount_in: U256,
-    pub amount_out: U256,
+    pub sender: Address,
+    pub token_in: Address,
+    pub token_out: Address,
     pub recipient: Address,
+    pub amount_in: U256,
+    /// The legs' gross output minus the fee.
+    pub amount_out: U256,
 }
 
-/// Sum a non-empty set of legs: total input, gross output minus the fee, and
-/// the recipient. Every leg must share the sender, tokens, and recipient.
-pub(super) fn split_totals(
-    swaps: &[SwappedEvent],
-    fee: Option<&FeeCharged>,
-) -> Result<SplitTotals> {
-    let [first, ..] = swaps else {
+/// Sum one split's legs: total input and gross output minus the fee. Every
+/// leg must share the sender, tokens and recipient, and the fee, if any, must
+/// come after every leg (a split charges it once, at the end; a regular fee
+/// swap charges it before its `Swapped`).
+pub(super) fn split_totals(logs: &RouterSwapLogs) -> Result<SplitTotals> {
+    let swaps = &logs.swaps;
+    let [first, ..] = swaps.as_slice() else {
         return Err(Error::Abi("split swap has no legs".into()));
     };
+    if logs.fee.is_some() && logs.swaps_before_fee < swaps.len() {
+        return Err(Error::Abi(
+            "FrontendFeeCharged precedes a Swapped event: not a single split swap".into(),
+        ));
+    }
     let overflow = || Error::Abi("split swap leg amounts overflow uint256".into());
 
     let mut amount_in = U256::zero();
     let mut gross_out = U256::zero();
-    for swap in swaps {
+    for swap in swaps.iter() {
         for (field, expected, actual) in [
             ("sender", first.sender, swap.sender),
             ("tokenIn", first.token_in, swap.token_in),
@@ -416,7 +537,7 @@ pub(super) fn split_totals(
             .ok_or_else(overflow)?;
     }
 
-    let fee_amount = fee.map_or(U256::zero(), |fee| fee.amount);
+    let fee_amount = logs.fee.as_ref().map_or(U256::zero(), |fee| fee.amount);
     let amount_out = gross_out.checked_sub(fee_amount).ok_or_else(|| {
         Error::Abi(format!(
             "frontend fee {fee_amount} exceeds the legs' gross output {gross_out}"
@@ -424,9 +545,12 @@ pub(super) fn split_totals(
     })?;
 
     Ok(SplitTotals {
+        sender: first.sender,
+        token_in: first.token_in,
+        token_out: first.token_out,
+        recipient: first.recipient,
         amount_in,
         amount_out,
-        recipient: first.recipient,
     })
 }
 

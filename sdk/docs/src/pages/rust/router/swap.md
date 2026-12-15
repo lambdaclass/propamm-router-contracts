@@ -121,11 +121,14 @@ skim. A transaction is only charged for the gas it uses, but the sender's
 balance must cover the limit times the max fee per gas.
 
 The split row is not such a bound: split planning gas grows with the order
-size, so no fixed limit covers every order. It covers splits up to about $1M
-(the most a $1M USDC↔WETH split needed, in repeated runs against the live
-whitelist, was about 6.3M gas); a $2.5M split took between 7.7M and 23M. For
-larger orders set `SplitSwapOptions::gas_limit`. In those runs, a split given less gas than it needed
-reverted rather than filling differently.
+size and with the whitelist, so no fixed limit covers every order. The
+defaults were sampled on USDC↔WETH splits against the live 14-venue whitelist
+and cover orders up to about $1M (the most a $1M split needed was about 6.3M
+gas). $2.5M splits needed 7.7M–23.2M (median 10.4M). For larger orders set
+`SplitSwapOptions::gas_limit`, but EIP-7825 caps a transaction at 16,777,216
+gas, so a split that needs more cannot execute at all: size the order down or
+use `swap`. In those runs, a split given less gas than it needed reverted
+rather than filling differently.
 
 Pass [`SwapOptions.gas_limit`](/rust/types#swapoptions) to override the default
 for a call.
@@ -184,7 +187,8 @@ use propamm::router::SwapParams;
 let amount_in = parse_units("50000", 6)?;
 let quote = router.quote_split(USDC, WETH, amount_in).await?; // simulates from the signer
 
-router.approve(USDC, amount_in).await?;
+let approval = router.approve(USDC, amount_in).await?;
+router.client().wait_for_transaction(approval).await?;
 let result = router
     .swap_split_and_wait(&SwapParams {
         token_in: USDC,
@@ -215,8 +219,10 @@ with the Uniswap remainder last (its `venue` is
 decodes them into [`SplitSwapResult`](/rust/types#splitswapresult):
 
 - `legs[i].amount_out` is the leg's **gross** output, as emitted.
-- `amount_out` is the **net** amount delivered to `recipient`: the sum of the
-  legs' outputs minus `fee.amount` (`fee` comes from `FrontendFeeCharged`).
+- `amount_out` is the sum of the legs' outputs minus `fee.amount` (`fee`
+  comes from `FrontendFeeCharged`), as emitted. For a fee split whose output
+  token takes a cut on transfer, `recipient` receives less: the router
+  measures that amount but does not emit it.
 - `amount_in` is the sum of the legs' inputs, which equals the swapped input.
 
 ### Set `amount_out_min` tight

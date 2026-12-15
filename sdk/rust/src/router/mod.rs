@@ -346,7 +346,7 @@ impl PropAmmRouter {
 
     /// Same as [`Self::swap`], but waits for the receipt and decodes the result.
     pub async fn swap_and_wait(&self, params: &SwapParams) -> Result<SwapResult> {
-        self.decode_swap(self.swap(params).await?, false).await
+        self.wait_for_swap(self.swap(params).await?).await
     }
 
     /// Same as [`Self::swap_with`], but waits for the receipt and decodes the result.
@@ -355,24 +355,19 @@ impl PropAmmRouter {
         params: &SwapParams,
         opts: &SwapOptions,
     ) -> Result<SwapResult> {
-        self.decode_swap(self.swap_with(params, opts).await?, false)
+        self.wait_for_swap(self.swap_with(params, opts).await?)
             .await
     }
 
     /// Wait until a swap transaction is mined and decode its outcome from the
     /// router's `Swapped` (and, when present, `FrontendFeeCharged`) events.
-    /// Fails if the transaction reverted, emitted no `Swapped` event, or is a
-    /// split swap, which [`Self::wait_for_split_swap`] decodes: it emitted
-    /// several `Swapped` events, or it calls a split entrypoint on the router
-    /// directly. A one-leg split reached through another contract cannot be
-    /// told apart; its fee variant would report the gross output. Fetches the
-    /// transaction to check its calldata (one extra RPC call;
-    /// [`Self::swap_and_wait`] skips it).
+    /// Fails if the transaction reverted, emitted no `Swapped` event, or
+    /// carries a split swap, which [`Self::wait_for_split_swap`] decodes:
+    /// several router `Swapped` events, or a `FrontendFeeCharged` after the
+    /// `Swapped` one (regular fee swaps charge first, splits last). A one-leg
+    /// split without a fee decodes correctly here: its `Swapped` amounts are
+    /// what the recipient received.
     pub async fn wait_for_swap(&self, hash: H256) -> Result<SwapResult> {
-        self.decode_swap(hash, true).await
-    }
-
-    async fn decode_swap(&self, hash: H256, check_split_call: bool) -> Result<SwapResult> {
         let receipt = self.client.wait_for_transaction(hash).await?;
         if !receipt.receipt.status {
             return Err(Error::TransactionReverted {
@@ -381,8 +376,11 @@ impl PropAmmRouter {
             });
         }
 
-        let RouterSwapLogs { swaps, fee } =
-            decode_swap_logs(self.address, receipt.logs.iter().map(|log| &log.log))?;
+        let RouterSwapLogs {
+            swaps,
+            fee,
+            swaps_before_fee,
+        } = decode_swap_logs(self.address, receipt.logs.iter().map(|log| &log.log))?;
         let swapped = match swaps.as_slice() {
             [] => {
                 return Err(Error::MissingEvent {
@@ -399,20 +397,13 @@ impl PropAmmRouter {
                 )));
             }
         };
-        // A one-leg split emits a single, GROSS `Swapped`, so only the
-        // calldata tells it apart from a regular (net) swap.
-        if check_split_call {
-            let (to, input) = self.client.transaction_call(hash).await?;
-            if to == Some(self.address)
-                && [abi::SWAP_SPLIT, abi::SWAP_SPLIT_WITH_FEE]
-                    .iter()
-                    .any(|signature| input.starts_with(&abi::selector(signature)))
-            {
-                return Err(Error::InvalidInput(format!(
-                    "transaction {hash:#x} calls a split entrypoint on the router, \
-                     decode it with wait_for_split_swap"
-                )));
-            }
+        // A fee split emits its GROSS `Swapped` first and charges the fee
+        // after; a regular fee swap charges first and emits the net amount.
+        if fee.is_some() && swaps_before_fee > 0 {
+            return Err(Error::InvalidInput(format!(
+                "transaction {hash:#x} charged its frontend fee after the Swapped event, \
+                 as a split swap does: decode it with wait_for_split_swap"
+            )));
         }
 
         Ok(SwapResult {
@@ -518,9 +509,10 @@ impl PropAmmRouter {
         abi::as_bool(&abi::decode_values("bool", &data)?[0])
     }
 
-    /// Whether the split entrypoints can plan over the current whitelist:
-    /// `false` once it outgrows [`Self::max_split_venues`], when
-    /// [`Self::swap_split`] reverts `TooManyVenues`.
+    /// Whether the whitelist fits [`Self::max_split_venues`]: `false` once it
+    /// outgrows it, when [`Self::swap_split`] reverts `TooManyVenues`. It only
+    /// compares those two sizes: while the router is paused both split
+    /// entrypoints revert `EnforcedPause()` whatever this returns.
     pub async fn is_split_available(&self) -> Result<bool> {
         let data = self
             .call_router(abi::IS_SPLIT_AVAILABLE, &[], &CallOverrides::default())
@@ -646,11 +638,14 @@ struct SwappedEvent {
 struct RouterSwapLogs {
     swaps: Vec<SwappedEvent>,
     fee: Option<FeeCharged>,
+    /// How many of `swaps` precede the `FrontendFeeCharged` event.
+    swaps_before_fee: usize,
 }
 
 /// Decode the `Swapped` and `FrontendFeeCharged` events `router` emitted;
 /// other contracts' logs (tokens, venues) are skipped. A swap charges its fee
-/// once, so a second `FrontendFeeCharged` fails.
+/// once, so a second `FrontendFeeCharged` fails, as does a router event whose
+/// topics or data do not have the event's exact shape.
 fn decode_swap_logs<'a>(
     router: Address,
     logs: impl IntoIterator<Item = &'a RpcLogInfo>,
@@ -660,6 +655,7 @@ fn decode_swap_logs<'a>(
 
     let mut swaps = Vec::new();
     let mut fee = None;
+    let mut swaps_before_fee = 0;
     for log in logs {
         if log.address != router {
             continue;
@@ -676,6 +672,12 @@ fn decode_swap_logs<'a>(
                     log.topics.len()
                 )));
             };
+            if log.data.len() != 4 * 32 {
+                return Err(Error::Abi(format!(
+                    "Swapped carries {} data bytes, expected 128",
+                    log.data.len()
+                )));
+            }
             let values = abi::decode_values("uint256,uint256,address,address", &log.data)?;
             swaps.push(SwappedEvent {
                 sender: abi::topic_as_address(sender),
@@ -694,19 +696,32 @@ fn decode_swap_logs<'a>(
             }
             // FrontendFeeCharged: feeRecipient is indexed (topic 1),
             // feeAmount is the only data field.
-            let recipient = log
-                .topics
-                .get(1)
-                .map(abi::topic_as_address)
-                .ok_or_else(|| Error::Abi("FrontendFeeCharged missing topic".into()))?;
+            let [_, fee_recipient, _, _] = log.topics.as_slice() else {
+                return Err(Error::Abi(format!(
+                    "FrontendFeeCharged has {} topics, expected 4",
+                    log.topics.len()
+                )));
+            };
+            let recipient = abi::topic_as_address(fee_recipient);
+            if log.data.len() != 32 {
+                return Err(Error::Abi(format!(
+                    "FrontendFeeCharged carries {} data bytes, expected 32",
+                    log.data.len()
+                )));
+            }
             let values = abi::decode_values("uint256", &log.data)?;
             fee = Some(FeeCharged {
                 recipient,
                 amount: abi::as_u256(&values[0])?,
             });
+            swaps_before_fee = swaps.len();
         }
     }
-    Ok(RouterSwapLogs { swaps, fee })
+    Ok(RouterSwapLogs {
+        swaps,
+        fee,
+        swaps_before_fee,
+    })
 }
 
 /// Venue-restriction mode resolved from an options' `venues` field.

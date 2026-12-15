@@ -181,13 +181,6 @@ pub fn event_topic(signature: &str) -> H256 {
     keccak(signature.as_bytes())
 }
 
-/// 4-byte selector of a function signature.
-pub(crate) fn selector(signature: &str) -> [u8; 4] {
-    let mut selector = [0u8; 4];
-    selector.copy_from_slice(&keccak(signature.as_bytes()).as_bytes()[..4]);
-    selector
-}
-
 /// Decode ABI-encoded return data (or any bare tuple) against a
 /// comma-separated type list, e.g. `decode_values("uint256,address", data)`.
 pub fn decode_values(types: &str, data: &[u8]) -> Result<Vec<Value>> {

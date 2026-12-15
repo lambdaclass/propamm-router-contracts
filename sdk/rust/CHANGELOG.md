@@ -13,18 +13,27 @@ All notable changes to the Rust SDK (`propamm`) are documented here.
   propAMM legs plus one coalesced Uniswap V3 leg for the remainder.
   `wait_for_split_swap` decodes every router `Swapped` event into
   `SplitSwapResult::legs` (gross per-leg amounts, execution order) and reports
-  the net `amount_out` (the legs' sum minus the frontend fee).
+  `amount_out` as the legs' sum minus the frontend fee, as emitted (a fee
+  split whose output token takes a cut on transfer delivers less). It fails
+  when a fee is charged before a `Swapped` event, more than once, or when the
+  legs disagree on sender, tokens or recipient.
 - `PropAmmRouter::quote_split` / `quote_split_with`, which simulate a split
   swap with `eth_simulateV1` under the same state and block overrides `quote`
-  uses and return `SplitQuote` (net `amount_out`, legs, `gas_used`, pinned
-  `block_number`). With overrides the simulation builds on the parent of the
-  snapshot's block, otherwise on `latest`. The simulated account must hold
-  `amount_in` of `token_in`; RPCs without `eth_simulateV1` fail with a
-  specific error.
+  uses and return `SplitQuote` (the swap's return value as `amount_out`, legs,
+  `gas_used`, the simulated `block_number`). With overrides the simulation
+  builds on the parent of the snapshot's block, otherwise on `latest`. The
+  simulated account must hold `amount_in` of `token_in`; RPCs without
+  `eth_simulateV1` fail with a specific error. The quote fails unless every
+  simulated call succeeded (a failed or `false` approval names its step) and
+  the simulation is the requested trade: legs from and to the account, the
+  requested tokens, legs summing to `amount_in`, a fee event exactly when a
+  fee was requested (to its recipient), a return value no larger than the
+  legs' net output, and, with overrides, the requested block number.
 - `is_split_available()` and `max_split_venues()` views.
 - `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` default gas
-  limits. They cover splits up to about $1M; larger orders need an explicit
-  `gas_limit`.
+  limits. They cover USDC↔WETH splits up to about $1M over the 14-venue
+  whitelist; larger orders need an explicit `gas_limit`, and EIP-7825 caps a
+  transaction at 16,777,216 gas.
 - Types `SplitSwapOptions`, `SplitSwapResult`, `SplitLeg`, `SplitQuote` and
   `SplitQuoteOptions` in `propamm::router`.
 - `examples/quote_split.rs`.
@@ -34,12 +43,12 @@ All notable changes to the Rust SDK (`propamm`) are documented here.
 - `wait_for_swap` now rejects split swaps, pointing to `wait_for_split_swap`,
   instead of reporting the first leg as the whole swap: it fails with
   `Error::InvalidInput` when the receipt carries more than one router
-  `Swapped` event, or when the transaction calls `swapSplitV1` /
-  `swapSplitWithFeeV1` on the router directly. It now also fetches the
-  transaction (one extra RPC call); `swap_and_wait` does not, since it knows
-  which function it sent. A one-leg split sent through another
-  contract still cannot be detected. It also fails on a receipt with more
-  than one router `FrontendFeeCharged` event.
+  `Swapped` event, or a router `FrontendFeeCharged` event after the `Swapped`
+  one (regular fee swaps charge first, splits last). The check reads only the
+  receipt's logs, so it holds however the split was reached. A one-leg split
+  without a fee still decodes, correctly, as a regular swap. It also fails on
+  a receipt with more than one router `FrontendFeeCharged` event, or on a
+  router event whose topics or data do not match the event's shape.
 
 ## [1.12.1] - 2026-12-02
 

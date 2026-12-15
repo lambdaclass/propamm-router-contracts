@@ -20,18 +20,17 @@ let result: SwapResult = router.wait_for_swap(hash).await?;
 
 The decoded swap outcome.
 
-Fails if the transaction reverted or emitted no `Swapped` event. Also fails
-for a split swap, pointing to [`wait_for_split_swap`](#wait-for-split-swap):
-a transaction that calls the router's `swapSplitV1` / `swapSplitWithFeeV1`
-directly, or one whose receipt carries more than one router `Swapped` event.
-To check the first, it also fetches the transaction (one extra RPC call;
-`swap_and_wait` skips it, since it knows which function it sent).
+Fails if the transaction reverted or emitted no `Swapped` event, or if a
+router event's topics or data do not match the event's shape. Also fails for
+a split swap, pointing to [`wait_for_split_swap`](#wait-for-split-swap): a
+receipt with more than one router `Swapped` event, or with a router
+`FrontendFeeCharged` event **after** the `Swapped` one. Regular fee swaps
+charge the fee first and emit the net amount; a split emits gross leg amounts
+and charges the fee last. The check reads only the receipt's logs, so it holds
+whether the split was sent to the router directly or through another contract.
 
-A split sent through another contract (e.g. an aggregator) is only caught by
-the second check. A one-leg split routed that way looks like a regular swap,
-and with a frontend fee its decoded `amount_out` is the **gross** leg output,
-since split legs emit gross amounts while regular swaps emit net ones. Decode
-splits with `wait_for_split_swap`.
+A one-leg split without a fee decodes as a regular swap, and correctly so: its
+`Swapped` amounts are what the recipient received.
 
 ## Parameters
 
@@ -57,8 +56,13 @@ let result: SplitSwapResult = router.wait_for_split_swap(hash).await?;
 ```
 
 Returns [`Result<SplitSwapResult>`](/rust/types#splitswapresult):
-`amount_out` is the net amount delivered (the legs' gross outputs minus
-`fee.amount`).
+`amount_out` is the legs' gross outputs minus `fee.amount`, as emitted. For a
+fee split whose output token takes a cut on transfer, the recipient receives
+less: the router measures that amount but does not emit it.
 
-Fails if the transaction reverted or emitted no `Swapped` event, or if the
-legs disagree on sender, tokens or recipient.
+Fails if the transaction reverted or emitted no `Swapped` event, if a router
+`FrontendFeeCharged` event comes before a `Swapped` one (a regular fee swap,
+or several swaps), if more than one fee was charged, or if the legs disagree
+on sender, tokens or recipient. It expects exactly one split: a transaction
+carrying several fee-less splits (e.g. batched by a wallet contract) cannot be
+told apart from one split, and decodes as one.
