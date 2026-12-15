@@ -172,7 +172,8 @@ const ERROR_SIGNATURES: &[&str] = &[
     "IdenticalTokens()",
     "FeeBpsTooHigh(uint16,uint16)",
     "EnforcedPause()",
-    // Split-only (`swapSplitV1` / `swapSplitWithFeeV1`).
+    // Split-only (`swapSplitV1` / `swapSplitWithFeeV1`); all but
+    // `SplitAllocationMismatch` also come from `quoteSplitV1`.
     "ZeroAmount()",
     "AmountTooLarge(uint256)",
     "TooManyVenues(uint256)",

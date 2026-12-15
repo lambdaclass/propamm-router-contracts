@@ -101,7 +101,7 @@ once the whitelist outgrows that bound, and past it the split entrypoints revert
 shifts on removal, so "the first 20" would be nondeterministic across calls).
 `quoteSplitV1` reverts the same way; every other entrypoint (`swapV1`, `quoteV1`, ...) is
 unaffected by the whitelist size. **Listing a
-venue past `maxSplitVenues` with `addVenue` disables both split entrypoints** — check
+venue past `maxSplitVenues` with `addVenue` disables both split entrypoints and `quoteSplitV1`** — check
 `isSplitAvailable()` first if you plan to keep splitting available.
 
 `maxSplitVenues` is a storage variable (it replaced the former `MAX_SPLIT_VENUES = 12`

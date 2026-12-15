@@ -133,10 +133,11 @@ contract PropAMMRouterSplitForkTest is ForkGate {
     /// caveat tells off-chain callers to do with a `stateDiff`; the funding is
     /// rolled back before the swap so the swap's own pull is the only balance.
     /// The swap always runs and takes no minimum, so a quote it does not honour
-    /// fails an assertion instead of reverting. Skips only when neither the
-    /// quote nor the swap placed a propAMM leg, where the comparison would not
-    /// exercise the propAMM half. Assumes no propAMM leg trades the fallback
-    /// pool, which would move the remainder's price.
+    /// fails an assertion instead of reverting. Every comparison runs first;
+    /// the test then skips if neither the quote nor the swap placed a propAMM
+    /// leg, since a pass would not have exercised the propAMM half. Assumes no
+    /// propAMM leg trades the fallback pool, which would move the remainder's
+    /// price.
     function test_quoteSplitMatchesLiveSwap() public {
         uint256 snap = vm.snapshotState();
         _setUSDCBalance(address(router), IERC20(USDC).balanceOf(address(router)) + SPLIT_AMOUNT);
@@ -155,10 +156,6 @@ contract PropAMMRouterSplitForkTest is ForkGate {
         uint256 executedPropAmmLegs = _countPropAmmLegs(logs);
         console2.log(string.concat("RESULT|quote_split_live_quoted_propamm_legs|", vm.toString(quotedPropAmmLegs)));
         console2.log(string.concat("RESULT|quote_split_live_executed_propamm_legs|", vm.toString(executedPropAmmLegs)));
-        if (quotedPropAmmLegs == 0 && executedPropAmmLegs == 0) {
-            vm.skip(true, "neither the live quote nor the swap placed a propAMM leg at this fork block");
-            return;
-        }
 
         uint256 n;
         uint256 sum;
@@ -183,6 +180,12 @@ contract PropAMMRouterSplitForkTest is ForkGate {
 
         console2.log(string.concat("RESULT|quote_split_live_quoted|", vm.toString(quoted)));
         console2.log(string.concat("RESULT|quote_split_live_delivered|", vm.toString(amountOut)));
+
+        // forge-std assertions revert on failure, so a skip here can only
+        // follow comparisons that all held.
+        if (quotedPropAmmLegs == 0 && executedPropAmmLegs == 0) {
+            vm.skip(true, "neither the live quote nor the swap placed a propAMM leg at this fork block");
+        }
     }
 
     /// @notice THE MERGE GATE. Same shape as `test_split_worstCaseProbeGas` in
