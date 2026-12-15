@@ -24,6 +24,8 @@ Throws if the transaction reverted or emitted no `Swapped` event. Also throws
 for a split swap, pointing to [`waitForSplitSwap`](#waitforsplitswap): a
 transaction that calls the router's `swapSplitV1` / `swapSplitWithFeeV1`
 directly, or one whose receipt carries more than one router `Swapped` event.
+To check the first, it also fetches the transaction (one extra RPC call;
+`swapAndWait` skips it, since it knows which function it sent).
 
 A split sent through another contract (e.g. an aggregator) is only caught by
 the second check. A one-leg split routed that way looks like a regular swap,

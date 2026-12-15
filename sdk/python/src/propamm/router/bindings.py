@@ -446,7 +446,7 @@ class PropAmmRouter:
         self, params: SwapParams, opts: SwapOptions | None = None
     ) -> SwapResult:
         """Same as :meth:`swap`, but waits for the receipt and decodes the result."""
-        return await self.wait_for_swap(await self.swap(params, opts))
+        return await self._decode_swap(await self.swap(params, opts), check_split_call=False)
 
     async def wait_for_swap(self, tx_hash: str) -> SwapResult:
         """Wait until a swap is mined and decode its outcome from the router's events.
@@ -458,20 +458,26 @@ class PropAmmRouter:
         entrypoints directly, or any transaction with several router ``Swapped``
         events (which may also be several separate swaps, e.g. an aggregator's
         multi-hop route). A one-leg split routed through another contract cannot
-        be told apart from a plain swap.
+        be told apart from a plain swap. Fetches the transaction to check its
+        calldata (one extra RPC call; :meth:`swap_and_wait` skips it).
         """
+        return await self._decode_swap(tx_hash, check_split_call=True)
+
+    async def _decode_swap(self, tx_hash: str, *, check_split_call: bool) -> SwapResult:
         receipt = await self.client.wait_for_transaction(tx_hash)
         if receipt["status"] != 1:
             raise TransactionRevertedError(tx_hash, receipt)
 
         # A split leg's Swapped amount is gross of the fee, a plain swap's is net,
         # so a one-leg split with a fee would decode with the wrong amount_out.
-        tx = await self.client.get_transaction(tx_hash)
-        if tx["to"] is not None and _eq(tx["to"], self.address):
-            if _as_bytes(tx["input"])[:4] in {function_selector(name) for name in _SPLIT_FUNCS}:
-                raise InvalidInputError(
-                    f"transaction {tx_hash} is a split swap, decode it with wait_for_split_swap"
-                )
+        if check_split_call:
+            tx = await self.client.get_transaction(tx_hash)
+            if tx["to"] is not None and _eq(tx["to"], self.address):
+                if _as_bytes(tx["input"])[:4] in {function_selector(name) for name in _SPLIT_FUNCS}:
+                    raise InvalidInputError(
+                        f"transaction {tx_hash} calls a split swap entrypoint on the router, "
+                        "decode it with wait_for_split_swap"
+                    )
 
         swapped = self._router_events("Swapped", receipt["logs"])
         if not swapped:

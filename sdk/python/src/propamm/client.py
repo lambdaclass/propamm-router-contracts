@@ -43,8 +43,12 @@ RECEIPT_TIMEOUT_SECONDS = 120
 #: Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every venue added to
 #: the whitelist adds its quote cost to the all-venue tiers.
 #:
-#: The split entries (``swapSplitV1``, ``swapSplitWithFeeV1``) are provisional
-#: and were not measured this way.
+#: The split entries (``swapSplitV1``, ``swapSplitWithFeeV1``) cannot be bounded
+#: that way: split planning gas grows with the order size, so no fixed limit
+#: covers every order. They are the most gas a split needed in repeated runs
+#: against the live 14-venue whitelist with Titan's pAMM state (~6.3M, a $1M
+#: USDC<->WETH order), scaled for 63/64 forwarding, plus 15% headroom. Larger
+#: orders need more ($2.5M took 7.7M-23M): pass an explicit gas limit for them.
 GAS_LIMIT_BY_FUNCTION: dict[str, int] = {
     "swapV1": 4_500_000,
     "swapWithFeeV1": 4_700_000,
@@ -52,8 +56,8 @@ GAS_LIMIT_BY_FUNCTION: dict[str, int] = {
     "swapViaSelectedVenuesWithFeeV1": 4_700_000,
     "swapViaVenueV1": 2_100_000,
     "swapViaVenueWithFeeV1": 2_200_000,
-    "swapSplitV1": 6_000_000,
-    "swapSplitWithFeeV1": 6_200_000,
+    "swapSplitV1": 7_400_000,
+    "swapSplitWithFeeV1": 7_500_000,
 }
 
 #: JSON-RPC "method not found": the node does not implement the method.

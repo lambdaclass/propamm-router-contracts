@@ -134,12 +134,19 @@ named venue is cheapest; the all-venues requote is highest):
 | all (no `venues`) | 4,500,000 | 4,700,000 |
 | several | 4,500,000 | 4,700,000 |
 | one | 2,100,000 | 2,200,000 |
-| split (`swapSplit`) | 6,000,000 | 6,200,000 |
+| split (`swapSplit`) | 7,400,000 | 7,500,000 |
 
 The bound covers every whitelisted venue's costliest quote, the costliest
 execution path (a venue under-fills and the Uniswap fallback runs), and the fee
 skim. A transaction is only charged for the gas it uses, but the sender's
 balance must cover the limit times the max fee per gas.
+
+The split row is not such a bound: split planning gas grows with the order
+size, so no fixed limit covers every order. It covers splits up to about $1M
+(the most a $1M USDC↔WETH split needed, in repeated runs against the live
+whitelist, was about 6.3M gas); a $2.5M split took between 7.7M and 23M. For
+larger orders set `SplitSwapOptions.gasLimit`. In those runs, a split given less gas than it needed
+reverted rather than filling differently.
 
 Pass [`SwapOptions.gasLimit`](/typescript/types#swapoptions) to override the
 default for a call.
@@ -256,7 +263,7 @@ the [table above](#gas-limits). `gasLimitForSplit` returns the limit
 per-function default.
 
 ```ts
-router.gasLimitForSplit(); // 6000000n
-router.gasLimitForSplit({ frontendFee: { bps: 25, recipient: "0x..." } }); // 6200000n
-router.gasLimitForSplit({ gasLimit: 7_000_000n }); // 7000000n
+router.gasLimitForSplit(); // 7400000n
+router.gasLimitForSplit({ frontendFee: { bps: 25, recipient: "0x..." } }); // 7500000n
+router.gasLimitForSplit({ gasLimit: 12_000_000n }); // 12000000n
 ```

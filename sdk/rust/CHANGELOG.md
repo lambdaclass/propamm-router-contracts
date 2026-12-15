@@ -22,8 +22,9 @@ All notable changes to the Rust SDK (`propamm`) are documented here.
   `amount_in` of `token_in`; RPCs without `eth_simulateV1` fail with a
   specific error.
 - `is_split_available()` and `max_split_venues()` views.
-- `swapSplitV1: 6,000,000` and `swapSplitWithFeeV1: 6,200,000` default gas
-  limits.
+- `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` default gas
+  limits. They cover splits up to about $1M; larger orders need an explicit
+  `gas_limit`.
 - Types `SplitSwapOptions`, `SplitSwapResult`, `SplitLeg`, `SplitQuote` and
   `SplitQuoteOptions` in `propamm::router`.
 - `examples/quote_split.rs`.
@@ -35,7 +36,8 @@ All notable changes to the Rust SDK (`propamm`) are documented here.
   `Error::InvalidInput` when the receipt carries more than one router
   `Swapped` event, or when the transaction calls `swapSplitV1` /
   `swapSplitWithFeeV1` on the router directly. It now also fetches the
-  transaction (one extra RPC call). A one-leg split sent through another
+  transaction (one extra RPC call); `swap_and_wait` does not, since it knows
+  which function it sent. A one-leg split sent through another
   contract still cannot be detected. It also fails on a receipt with more
   than one router `FrontendFeeCharged` event.
 

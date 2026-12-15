@@ -346,7 +346,7 @@ impl PropAmmRouter {
 
     /// Same as [`Self::swap`], but waits for the receipt and decodes the result.
     pub async fn swap_and_wait(&self, params: &SwapParams) -> Result<SwapResult> {
-        self.wait_for_swap(self.swap(params).await?).await
+        self.decode_swap(self.swap(params).await?, false).await
     }
 
     /// Same as [`Self::swap_with`], but waits for the receipt and decodes the result.
@@ -355,7 +355,7 @@ impl PropAmmRouter {
         params: &SwapParams,
         opts: &SwapOptions,
     ) -> Result<SwapResult> {
-        self.wait_for_swap(self.swap_with(params, opts).await?)
+        self.decode_swap(self.swap_with(params, opts).await?, false)
             .await
     }
 
@@ -365,8 +365,14 @@ impl PropAmmRouter {
     /// split swap, which [`Self::wait_for_split_swap`] decodes: it emitted
     /// several `Swapped` events, or it calls a split entrypoint on the router
     /// directly. A one-leg split reached through another contract cannot be
-    /// told apart; its fee variant would report the gross output.
+    /// told apart; its fee variant would report the gross output. Fetches the
+    /// transaction to check its calldata (one extra RPC call;
+    /// [`Self::swap_and_wait`] skips it).
     pub async fn wait_for_swap(&self, hash: H256) -> Result<SwapResult> {
+        self.decode_swap(hash, true).await
+    }
+
+    async fn decode_swap(&self, hash: H256, check_split_call: bool) -> Result<SwapResult> {
         let receipt = self.client.wait_for_transaction(hash).await?;
         if !receipt.receipt.status {
             return Err(Error::TransactionReverted {
@@ -377,11 +383,6 @@ impl PropAmmRouter {
 
         let RouterSwapLogs { swaps, fee } =
             decode_swap_logs(self.address, receipt.logs.iter().map(|log| &log.log))?;
-        let not_a_single_swap = |why: String| {
-            Error::InvalidInput(format!(
-                "transaction {hash:#x} {why}: it is a split swap, decode it with wait_for_split_swap"
-            ))
-        };
         let swapped = match swaps.as_slice() {
             [] => {
                 return Err(Error::MissingEvent {
@@ -391,21 +392,27 @@ impl PropAmmRouter {
             }
             [swapped] => *swapped,
             several => {
-                return Err(not_a_single_swap(format!(
-                    "emitted {} Swapped events",
+                return Err(Error::InvalidInput(format!(
+                    "transaction {hash:#x} emitted {} Swapped events: a split swap \
+                     (decode it with wait_for_split_swap) or several swaps in one transaction",
                     several.len()
                 )));
             }
         };
         // A one-leg split emits a single, GROSS `Swapped`, so only the
         // calldata tells it apart from a regular (net) swap.
-        let (to, input) = self.client.transaction_call(hash).await?;
-        if to == Some(self.address)
-            && [abi::SWAP_SPLIT, abi::SWAP_SPLIT_WITH_FEE]
-                .iter()
-                .any(|signature| input.starts_with(&abi::selector(signature)))
-        {
-            return Err(not_a_single_swap("calls a split entrypoint".into()));
+        if check_split_call {
+            let (to, input) = self.client.transaction_call(hash).await?;
+            if to == Some(self.address)
+                && [abi::SWAP_SPLIT, abi::SWAP_SPLIT_WITH_FEE]
+                    .iter()
+                    .any(|signature| input.starts_with(&abi::selector(signature)))
+            {
+                return Err(Error::InvalidInput(format!(
+                    "transaction {hash:#x} calls a split entrypoint on the router, \
+                     decode it with wait_for_split_swap"
+                )));
+            }
         }
 
         Ok(SwapResult {

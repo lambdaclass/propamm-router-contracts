@@ -459,7 +459,7 @@ export class PropAmmRouter {
 
   /** Same as `swap`, but waits for the receipt and decodes the result. */
   async swapAndWait(params: SwapParams, opts: SwapOptions = {}): Promise<SwapResult> {
-    return this.waitForSwap(await this.swap(params, opts));
+    return this.decodeSwap(await this.swap(params, opts), false);
   }
 
   /**
@@ -484,17 +484,27 @@ export class PropAmmRouter {
    * entrypoints directly, or any transaction with several router `Swapped`
    * events. A one-leg split sent through another contract cannot be told
    * apart from a regular swap, and with a fee its `amountOut` is then gross.
+   * Fetches the transaction to check its calldata (one extra RPC call;
+   * `swapAndWait` skips it).
    */
   async waitForSwap(hash: Hash): Promise<SwapResult> {
+    return this.decodeSwap(hash, true);
+  }
+
+  private async decodeSwap(hash: Hash, checkSplitCall: boolean): Promise<SwapResult> {
     const receipt = await this.client.waitForTransaction(hash);
     if (receipt.status !== "success") {
       throw new Error(`swap transaction ${hash} reverted`);
     }
 
-    const tx = await this.client.publicClient.getTransaction({ hash });
-    const selector = tx.input.slice(0, 10).toLowerCase() as Hex;
-    if (tx.to && isAddressEqual(tx.to, this.address) && SPLIT_SWAP_SIGHASHES.includes(selector)) {
-      throw splitSwapError(hash, `calls a split swap entrypoint (${selector}) on ${this.address}`);
+    if (checkSplitCall) {
+      const tx = await this.client.publicClient.getTransaction({ hash });
+      const selector = tx.input.slice(0, 10).toLowerCase() as Hex;
+      if (tx.to && isAddressEqual(tx.to, this.address) && SPLIT_SWAP_SIGHASHES.includes(selector)) {
+        throw new Error(
+          `transaction ${hash} calls a split swap entrypoint (${selector}) on ${this.address}, decode it with waitForSplitSwap`,
+        );
+      }
     }
 
     const routerLogs = receipt.logs.filter((log) => isAddressEqual(log.address, this.address));
@@ -509,7 +519,9 @@ export class PropAmmRouter {
       throw new Error(`transaction ${hash} emitted no Swapped event from ${this.address}`);
     }
     if (swaps.length > 1) {
-      throw splitSwapError(hash, `emitted ${swaps.length} Swapped events from ${this.address}`);
+      throw new Error(
+        `transaction ${hash} emitted ${swaps.length} Swapped events from ${this.address}: a split swap (decode it with waitForSplitSwap) or several swaps in one transaction`,
+      );
     }
 
     const [feeCharged] = parseEventLogs({
@@ -763,12 +775,6 @@ export class PropAmmRouter {
       blockTimestamp: blockTimeSecs(snapshot),
     };
   }
-}
-
-function splitSwapError(hash: Hash, detail: string): Error {
-  return new Error(
-    `transaction ${hash} ${detail}; it is a split swap, decode it with waitForSplitSwap`,
-  );
 }
 
 /** True when the node rejected the RPC method itself as unknown or unsupported. */

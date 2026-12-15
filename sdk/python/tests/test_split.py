@@ -621,6 +621,24 @@ async def test_wait_for_swap_cannot_spot_a_one_leg_split_routed_through_another_
     assert result.amount_out == EXPECTED_LEGS[0].amount_out
 
 
+async def test_swap_and_wait_does_not_fetch_the_transaction():
+    router = _waiting_router(_receipt(_one_leg_with_fee_logs()))
+
+    async def get_transaction(tx_hash):
+        raise AssertionError("swap_and_wait knows the function it sent")
+
+    async def swap(params, opts=None):
+        return "0xabc"
+
+    router.client.get_transaction = get_transaction
+    router.swap = swap
+
+    result = await router.swap_and_wait(_params(USDC))
+
+    assert result.amount_out == EXPECTED_LEGS[0].amount_out
+    assert result.fee == FeeCharged(recipient=FEE_RECIPIENT, amount=FEE_AMOUNT)
+
+
 async def test_wait_for_swap_decodes_a_single_leg_and_its_fee():
     router = _waiting_router(_receipt(_one_leg_with_fee_logs()), _tx(SWAP_WITH_FEE_V1))
 

@@ -31,8 +31,9 @@ All notable changes to the Python SDK (`propamm`) are documented here.
   block, returning a `SimulatedCall` per call) and
   `ContractClient.get_transaction(tx_hash)`.
 - `is_split_available()` and `max_split_venues()` views.
-- `gas_limit_for_split(opts=None)`, plus `swapSplitV1` (6,000,000) and
-  `swapSplitWithFeeV1` (6,200,000) in `GAS_LIMIT_BY_FUNCTION`.
+- `gas_limit_for_split(opts=None)`, plus `swapSplitV1` (7,400,000) and
+  `swapSplitWithFeeV1` (7,500,000) in `GAS_LIMIT_BY_FUNCTION`. They cover
+  splits up to about $1M; larger orders need an explicit `gas_limit`.
 
 ### Changed
 
@@ -43,8 +44,9 @@ All notable changes to the Python SDK (`propamm`) are documented here.
   `swapSplitV1` / `swapSplitWithFeeV1` on the router directly. Previously it
   reported the first leg as the whole swap. A one-leg split with a fee would
   also have reported the gross amount as `amount_out`. `wait_for_swap` now
-  also fetches the transaction. A one-leg split routed through another
-  contract still cannot be told apart from a plain swap.
+  also fetches the transaction (one extra RPC call); `swap_and_wait` does not,
+  since it knows which function it sent. A one-leg split routed through
+  another contract still cannot be told apart from a plain swap.
 
 ## [1.12.1] - 2026-12-02
 

@@ -27,7 +27,7 @@ the whole swap. It catches a receipt with more than one router `Swapped`
 event (which may also be several separate swaps in one transaction, such as an
 aggregator's multi-hop route), and a transaction that calls `swapSplitV1` /
 `swapSplitWithFeeV1` on the router directly (`wait_for_swap` fetches the transaction to check its
-selector). A one-leg split routed through another contract cannot be detected
+selector, one extra RPC call that `swap_and_wait` skips). A one-leg split routed through another contract cannot be detected
 this way. It would decode as a plain swap, with the leg's gross output as
 `amount_out`.
 

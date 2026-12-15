@@ -82,8 +82,12 @@ export interface WriteParams extends ReadParams {
  * Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every venue added to
  * the whitelist adds its quote cost to the all-venue tiers.
  *
- * The split entries (`swapSplitV1`, `swapSplitWithFeeV1`) are provisional and
- * not derived from that measurement.
+ * The split entries (`swapSplitV1`, `swapSplitWithFeeV1`) cannot be bounded
+ * that way: split planning gas grows with the order size, so no fixed limit
+ * covers every order. They are the most gas a split needed in repeated runs
+ * against the live 14-venue whitelist with Titan's pAMM state (~6.3M, a $1M
+ * USDC↔WETH order), scaled for 63/64 forwarding, plus 15% headroom. Larger
+ * orders need more ($2.5M took 7.7M–23M): pass an explicit `gasLimit` for them.
  */
 export const GAS_LIMIT_BY_FUNCTION: Record<string, bigint> = {
   swapV1: 4_500_000n,
@@ -92,8 +96,8 @@ export const GAS_LIMIT_BY_FUNCTION: Record<string, bigint> = {
   swapViaSelectedVenuesWithFeeV1: 4_700_000n,
   swapViaVenueV1: 2_100_000n,
   swapViaVenueWithFeeV1: 2_200_000n,
-  swapSplitV1: 6_000_000n,
-  swapSplitWithFeeV1: 6_200_000n,
+  swapSplitV1: 7_400_000n,
+  swapSplitWithFeeV1: 7_500_000n,
 };
 
 export interface CallParams extends WriteParams {

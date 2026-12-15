@@ -61,7 +61,12 @@ pub struct CallOverrides {
 /// forwarding. Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every
 /// venue added to the whitelist adds its quote cost to the all-venue tiers.
 ///
-/// The split entries are provisional: not yet measured like the tiers above.
+/// The split entries cannot be bounded that way: split planning gas grows with
+/// the order size, so no fixed limit covers every order. They are the most gas
+/// a split needed in repeated runs against the live 14-venue whitelist with
+/// Titan's pAMM state (~6.3M, a $1M USDC↔WETH order), scaled for 63/64
+/// forwarding, plus 15% headroom. Larger orders need more ($2.5M took
+/// 7.7M–23M): pass an explicit gas limit for them.
 fn gas_limit_for(signature: &str) -> Option<u64> {
     Some(match signature {
         abi::SWAP => 4_500_000,
@@ -70,8 +75,8 @@ fn gas_limit_for(signature: &str) -> Option<u64> {
         abi::SWAP_VIA_SELECTED_VENUES_WITH_FEE => 4_700_000,
         abi::SWAP_VIA_VENUE => 2_100_000,
         abi::SWAP_VIA_VENUE_WITH_FEE => 2_200_000,
-        abi::SWAP_SPLIT => 6_000_000,
-        abi::SWAP_SPLIT_WITH_FEE => 6_200_000,
+        abi::SWAP_SPLIT => 7_400_000,
+        abi::SWAP_SPLIT_WITH_FEE => 7_500_000,
         _ => return None,
     })
 }
@@ -474,10 +479,10 @@ mod tests {
 
     #[test]
     fn split_swaps_get_their_own_gas_limits_and_an_explicit_limit_wins() {
-        assert_eq!(resolve_gas_limit(abi::SWAP_SPLIT, None), Some(6_000_000));
+        assert_eq!(resolve_gas_limit(abi::SWAP_SPLIT, None), Some(7_400_000));
         assert_eq!(
             resolve_gas_limit(abi::SWAP_SPLIT_WITH_FEE, None),
-            Some(6_200_000)
+            Some(7_500_000)
         );
         assert_eq!(
             resolve_gas_limit(abi::SWAP_SPLIT, Some(1_234_567)),

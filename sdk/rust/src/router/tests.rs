@@ -472,11 +472,11 @@ async fn swap_split_sends_the_split_selector_with_its_gas_limit() {
 
     assert_eq!(sent[0].to(), TxKind::Call(router_address()));
     assert_eq!(sent[0].data().to_vec(), fixture_calldata("plain"));
-    assert_eq!(sent[0].gas_limit(), 6_000_000);
+    assert_eq!(sent[0].gas_limit(), 7_400_000);
     assert_eq!(sent[0].value(), U256::zero());
 
     assert_eq!(sent[1].data()[..4], selector(abi::SWAP_SPLIT_WITH_FEE)[..]);
-    assert_eq!(sent[1].gas_limit(), 6_200_000);
+    assert_eq!(sent[1].gas_limit(), 7_500_000);
 
     assert_eq!(sent[2].data()[..4], selector(abi::SWAP_SPLIT)[..]);
     assert_eq!(sent[2].gas_limit(), 7_777_777);
@@ -1027,4 +1027,30 @@ async fn wait_for_swap_fails_when_the_node_does_not_know_the_transaction() {
     let node = receipt_node_with_transaction(true, one_leg_split_logs(), Value::Null);
     let error = router_on(&node).wait_for_swap(tx_hash()).await.unwrap_err();
     assert!(error.to_string().contains("not found"), "got: {error}");
+}
+
+#[tokio::test]
+async fn swap_and_wait_does_not_fetch_the_transaction() {
+    let logs = one_leg_split_logs();
+    let node = FakeNode::start(move |method, _| -> Reply {
+        match method {
+            "eth_chainId" => Ok(json!("0x1")),
+            "eth_getTransactionCount" => Ok(json!("0x0")),
+            "eth_gasPrice" => Ok(json!("0x3b9aca00")),
+            "eth_maxPriorityFeePerGas" => Ok(json!("0x1")),
+            "eth_sendRawTransaction" => Ok(json!(format!("{:#x}", tx_hash()))),
+            "eth_getTransactionReceipt" => Ok(receipt_json(true, &logs)),
+            other => Err(json!({ "code": -32601, "message": format!("unexpected {other}") })),
+        }
+    });
+    let client = ContractClient::connect_with_signer(&node.url, TEST_KEY).unwrap();
+    let router = PropAmmRouter::new(client, router_address());
+
+    let result = router
+        .swap_and_wait(&fixture_params("plain"))
+        .await
+        .unwrap();
+
+    assert_eq!(result.amount_out, U256::from(PAMM_LEG_OUT));
+    assert!(node.params_of("eth_getTransactionByHash").is_empty());
 }

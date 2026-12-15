@@ -21,8 +21,9 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
   `amountIn` of `tokenIn`; RPCs without `eth_simulateV1` fail with a specific
   error.
 - `isSplitAvailable()` and `maxSplitVenues()` views, and `gasLimitForSplit`.
-- `swapSplitV1: 6,000,000` and `swapSplitWithFeeV1: 6,200,000` in
-  `GAS_LIMIT_BY_FUNCTION`.
+- `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` in
+  `GAS_LIMIT_BY_FUNCTION`. They cover splits up to about $1M; larger orders
+  need an explicit `gasLimit`.
 - The split functions, `isSplitAvailable`, `MAX_LEGS` and the split errors
   (`ZeroAmount`, `AmountTooLarge`, `TooManyVenues`,
   `QuoteBalanceInvariantViolated`, `SplitAllocationMismatch`) in
@@ -37,8 +38,9 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
   instead of reporting the first leg as the whole swap: it throws when the
   transaction calls `swapSplitV1` / `swapSplitWithFeeV1` on the router
   directly, or when the receipt carries more than one router `Swapped` event.
-  It now also fetches the transaction (one extra RPC call). A one-leg split
-  sent through another contract still cannot be detected.
+  It now also fetches the transaction (one extra RPC call); `swapAndWait`
+  does not, since it knows which function it sent. A one-leg split sent
+  through another contract still cannot be detected.
 
 ## [1.13.1] - 2026-12-02
 
