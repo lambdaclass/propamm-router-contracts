@@ -7,17 +7,21 @@
 import {
   BaseError,
   ContractFunctionRevertedError,
+  MethodNotFoundRpcError,
+  MethodNotSupportedRpcError,
   erc20Abi,
   isAddressEqual,
   parseEventLogs,
   zeroAddress,
   type Address,
   type Hash,
+  type Log,
   type StateOverride,
   type TransactionReceipt,
 } from "viem";
 import { propAmmRouterAbi } from "./abi.js";
 import { ETH_SENTINEL } from "../common/tokens.js";
+import { deadlineIn } from "../common/helpers.js";
 import {
   BEACON_GENESIS_TS,
   OverridesWsSource,
@@ -115,7 +119,77 @@ export interface SwapResult {
   executedVenue: Address;
   recipient: Address;
   /** Present when the swap charged a frontend fee (`FrontendFeeCharged`). */
-  fee?: { recipient: Address; amount: bigint };
+  fee?: FeeCharged;
+}
+
+/** Frontend fee a mined swap actually charged (from `FrontendFeeCharged`). */
+export interface FeeCharged {
+  recipient: Address;
+  amount: bigint;
+}
+
+/**
+ * Per-swap options for `swapSplit`. There is no `venues` option: a split
+ * always plans over the whole whitelist.
+ */
+export interface SplitSwapOptions {
+  /**
+   * Optional frontend fee skimmed from the output. When present the swap is
+   * routed through `swapSplitWithFeeV1`; validated like `SwapOptions.frontendFee`.
+   */
+  frontendFee?: FrontendFee;
+  /**
+   * Explicit gas limit for the transaction, in gas units. Overrides the
+   * hardcoded per-function default (`GAS_LIMIT_BY_FUNCTION`); reflected by
+   * `gasLimitForSplit`.
+   */
+  gasLimit?: bigint;
+}
+
+/** One leg of a split swap, from its router `Swapped` event. */
+export interface SplitLeg {
+  /** The venue that filled the leg, or the Uniswap fallback router for the remainder. */
+  venue: Address;
+  amountIn: bigint;
+  /** The leg's GROSS output, before any frontend fee. */
+  amountOut: bigint;
+}
+
+/** Decoded outcome of a mined split swap (from its `Swapped` events). */
+export interface SplitSwapResult {
+  hash: Hash;
+  receipt: TransactionReceipt;
+  /** Sum of the legs' inputs. */
+  amountIn: bigint;
+  /** NET output delivered to `recipient`: the legs' gross outputs minus the fee. */
+  amountOut: bigint;
+  /** Executed legs in execution order; the Uniswap remainder, if any, is last. */
+  legs: SplitLeg[];
+  recipient: Address;
+  /** Present when the swap charged a frontend fee (`FrontendFeeCharged`). */
+  fee?: FeeCharged;
+}
+
+export interface SplitQuoteOptions extends Pick<QuoteOptions, "overrides" | "bebopDefault"> {
+  /**
+   * Simulated sender; it must hold `amountIn` of `tokenIn` (or the ETH).
+   * Defaults to the client's signer address.
+   */
+  account?: Address;
+  /** Simulate `swapSplitWithFeeV1` with this fee, so `amountOut` is net of it. */
+  frontendFee?: FrontendFee;
+}
+
+/** Result of a simulated split swap. */
+export interface SplitQuote {
+  /** Simulated output delivered to the account, NET of the fee when one is set. */
+  amountOut: bigint;
+  /** Simulated legs in execution order (gross outputs). */
+  legs: SplitLeg[];
+  /** Gas used by the simulated swap call. */
+  gasUsed: bigint;
+  /** Block number the simulation was pinned to, when overrides were applied. */
+  blockNumber?: bigint;
 }
 
 /** Maximum frontend fee accepted by the router, in bps. */
@@ -220,6 +294,118 @@ export class PropAmmRouter {
       .sort((a, b) => (a.amountOut === b.amountOut ? 0 : a.amountOut > b.amountOut ? -1 : 1));
   }
 
+  /**
+   * Quote a split swap by simulating it with `eth_simulateV1`, as there is no
+   * on-chain split quote. The simulation runs `approve(router, 0)`,
+   * `approve(router, amountIn)` (skipped for ETH input) and then the split
+   * swap from `opts.account`, with `amountOutMin = 0` and the account as
+   * recipient, under the same state and block overrides `quote` applies.
+   * Nonce and gas-price checks are off, but the account must hold `amountIn` of
+   * `tokenIn`.
+   *
+   * The quote is one simulation at one block: the router re-plans the split on
+   * execution, so the executed legs can differ. Throws the router's named
+   * revert when the simulated swap reverts, and a specific error when the RPC
+   * does not implement `eth_simulateV1`.
+   */
+  async quoteSplit(
+    tokenIn: Address,
+    tokenOut: Address,
+    amountIn: bigint,
+    opts: SplitQuoteOptions = {},
+  ): Promise<SplitQuote> {
+    const account = opts.account ?? this.client.walletClient?.account?.address;
+    if (!account) {
+      throw new Error(
+        "quoteSplit needs an account to simulate from: pass opts.account or use a client with a signer",
+      );
+    }
+    const fee = opts.frontendFee;
+    if (fee) validateFee(fee);
+
+    const { stateOverride, blockNumber, blockTimestamp } = await this.resolveOverrides(opts);
+    const deadline =
+      blockTimestamp !== undefined
+        ? blockTimestamp + BigInt(SPLIT_QUOTE_DEADLINE_SECS)
+        : deadlineIn(SPLIT_QUOTE_DEADLINE_SECS);
+    const native = isAddressEqual(tokenIn, ETH_SENTINEL);
+    const functionName = fee ? SPLIT_SELECTORS.withFee : SPLIT_SELECTORS.plain;
+    const swap = {
+      account,
+      to: this.address,
+      abi: propAmmRouterAbi,
+      functionName,
+      args: [tokenIn, tokenOut, amountIn, 0n, account, deadline, ...(fee ? [fee] : [])],
+      value: native ? amountIn : undefined,
+    };
+    const approve = (amount: bigint) => ({
+      account,
+      to: tokenIn,
+      abi: erc20Abi,
+      functionName: "approve",
+      args: [this.address, amount],
+    });
+    // USDT reverts on a non-zero to non-zero approve, so reset the allowance first.
+    const calls: readonly unknown[] = native ? [swap] : [approve(0n), approve(amountIn), swap];
+
+    let blocks;
+    try {
+      blocks = await this.client.publicClient.simulateBlocks({
+        blocks: [
+          {
+            blockOverrides: toBlockOverrides(blockNumber, blockTimestamp),
+            stateOverrides: stateOverride,
+            calls,
+          },
+        ],
+        validation: false,
+        blockTag: "latest",
+      });
+    } catch (error) {
+      if (isUnsupportedMethod(error)) {
+        throw new Error("this RPC does not support eth_simulateV1, which quoteSplit needs", {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    const results = blocks[0]?.calls;
+    if (blocks.length !== 1 || results?.length !== calls.length) {
+      throw new Error(
+        `eth_simulateV1 returned ${results?.length ?? 0} call results in ${blocks.length} ` +
+          `blocks, expected ${calls.length} in 1`,
+      );
+    }
+    const result = results[results.length - 1];
+    if (result.status !== "success") {
+      throw result.error ?? new Error(`simulated ${functionName} failed without revert data`);
+    }
+    if (typeof result.result !== "bigint") {
+      throw new Error(`simulated ${functionName} returned no amountOut`);
+    }
+    if (!result.logs) {
+      throw new Error(`eth_simulateV1 returned no logs for the ${functionName} call`);
+    }
+
+    const amountOut = result.result;
+    const split = decodeSplit(this.address, result.logs, `simulated ${functionName}`);
+    const netOut = split.grossOut - (split.fee?.amount ?? 0n);
+    if (netOut !== amountOut) {
+      throw new Error(
+        `simulated ${functionName} returned ${amountOut} but its Swapped/FrontendFeeCharged ` +
+          `events add up to ${netOut}`,
+      );
+    }
+
+    return {
+      amountOut,
+      legs: split.legs,
+      gasUsed: result.gasUsed,
+      ...(blockNumber !== undefined && { blockNumber }),
+    };
+  }
+
   //-------//
   // Swaps //
   //-------//
@@ -293,13 +479,20 @@ export class PropAmmRouter {
 
     const routerLogs = receipt.logs.filter((log) => isAddressEqual(log.address, this.address));
 
-    const [swapped] = parseEventLogs({
+    const swaps = parseEventLogs({
       abi: propAmmRouterAbi,
       eventName: "Swapped",
       logs: routerLogs,
     });
+    const [swapped] = swaps;
     if (!swapped) {
       throw new Error(`transaction ${hash} emitted no Swapped event from ${this.address}`);
+    }
+    if (swaps.length > 1) {
+      throw new Error(
+        `transaction ${hash} emitted ${swaps.length} Swapped events from ${this.address}; ` +
+          "it is a split swap, decode it with waitForSplitSwap",
+      );
     }
 
     const [feeCharged] = parseEventLogs({
@@ -318,6 +511,90 @@ export class PropAmmRouter {
       ...(feeCharged && {
         fee: { recipient: feeCharged.args.feeRecipient, amount: feeCharged.args.feeAmount },
       }),
+    };
+  }
+
+  //-------------//
+  // Split swaps //
+  //-------------//
+  // The router plans the split on-chain over the whole whitelist: up to
+  // `MAX_LEGS` propAMM legs, plus one coalesced Uniswap V3 leg for any
+  // remainder and for the input of any leg that fails at execution.
+  // `amountOutMin` (net of the fee) is the only protection against an
+  // execution worse than the quote, so set it tight.
+
+  /**
+   * Split one exact-input swap across whitelisted venues (`swapSplitV1`, or
+   * `swapSplitWithFeeV1` when `opts.frontendFee` is set). Same `SwapParams`
+   * as `swap`; ETH input attaches `msg.value`, ERC-20 input needs an
+   * allowance. Reverts `TooManyVenues` when `isSplitAvailable()` is false.
+   */
+  async swapSplit(params: SwapParams, opts: SplitSwapOptions = {}): Promise<Hash> {
+    const fee = opts.frontendFee;
+    if (fee) validateFee(fee);
+
+    return this.client.write({
+      address: this.address,
+      abi: propAmmRouterAbi,
+      functionName: fee ? SPLIT_SELECTORS.withFee : SPLIT_SELECTORS.plain,
+      args: [
+        params.tokenIn,
+        params.tokenOut,
+        params.amountIn,
+        params.amountOutMin,
+        params.recipient,
+        params.deadline,
+        ...(fee ? [fee] : []),
+      ],
+      value: isAddressEqual(params.tokenIn, ETH_SENTINEL) ? params.amountIn : undefined,
+      gasLimit: opts.gasLimit,
+    });
+  }
+
+  /** Same as `swapSplit`, but waits for the receipt and decodes every leg. */
+  async swapSplitAndWait(
+    params: SwapParams,
+    opts: SplitSwapOptions = {},
+  ): Promise<SplitSwapResult> {
+    return this.waitForSplitSwap(await this.swapSplit(params, opts));
+  }
+
+  /**
+   * The gas limit `swapSplit`/`swapSplitAndWait` will attach for these
+   * options: the explicit `opts.gasLimit` if set, otherwise the hardcoded
+   * per-function default from {@link GAS_LIMIT_BY_FUNCTION}. Pure: no RPC call.
+   */
+  gasLimitForSplit(opts: SplitSwapOptions = {}): bigint {
+    if (opts.gasLimit !== undefined) return opts.gasLimit;
+    return GAS_LIMIT_BY_FUNCTION[
+      opts.frontendFee ? SPLIT_SELECTORS.withFee : SPLIT_SELECTORS.plain
+    ];
+  }
+
+  /**
+   * Wait until a split swap is mined and decode every leg from the router's
+   * `Swapped` events, in execution order, plus `FrontendFeeCharged` when
+   * present. Throws if the transaction reverted or emitted no `Swapped` event.
+   */
+  async waitForSplitSwap(hash: Hash): Promise<SplitSwapResult> {
+    const receipt = await this.client.waitForTransaction(hash);
+    if (receipt.status !== "success") {
+      throw new Error(`split swap transaction ${hash} reverted`);
+    }
+
+    const { legs, grossOut, recipient, fee } = decodeSplit(
+      this.address,
+      receipt.logs,
+      `transaction ${hash}`,
+    );
+    return {
+      hash,
+      receipt,
+      amountIn: legs.reduce((sum, leg) => sum + leg.amountIn, 0n),
+      amountOut: grossOut - (fee?.amount ?? 0n),
+      legs,
+      recipient,
+      ...(fee && { fee }),
     };
   }
 
@@ -385,6 +662,19 @@ export class PropAmmRouter {
     return this.readRouter<boolean>("paused");
   }
 
+  /**
+   * False once the whitelist exceeds `maxSplitVenues()`; split swaps then
+   * revert `TooManyVenues`. Every other entrypoint is unaffected.
+   */
+  async isSplitAvailable(): Promise<boolean> {
+    return this.readRouter<boolean>("isSplitAvailable");
+  }
+
+  /** Largest whitelist a split swap will plan over. */
+  async maxSplitVenues(): Promise<bigint> {
+    return this.readRouter<bigint>("maxSplitVenues");
+  }
+
   //-----------//
   // Internals //
   //-----------//
@@ -432,7 +722,9 @@ export class PropAmmRouter {
    * `resolveOverrides` so a multi-venue caller can pull one snapshot and price
    * every venue against it.
    */
-  private async resolveSnapshot(opts?: QuoteOptions): Promise<OverridesSnapshot | undefined> {
+  private async resolveSnapshot(
+    opts?: Pick<QuoteOptions, "overrides">,
+  ): Promise<OverridesSnapshot | undefined> {
     const chosen = opts?.overrides === undefined ? this.overrides : opts.overrides;
     if (chosen === null) return undefined;
     const snapshot = isOverridesSource(chosen) ? await chosen.getOverrides() : chosen;
@@ -440,7 +732,7 @@ export class PropAmmRouter {
   }
 
   private async resolveOverrides(
-    opts?: QuoteOptions,
+    opts?: Pick<QuoteOptions, "overrides" | "bebopDefault">,
   ): Promise<{ stateOverride?: StateOverride; blockNumber?: bigint; blockTimestamp?: bigint }> {
     const snapshot = await this.resolveSnapshot(opts);
     if (!snapshot) return {};
@@ -454,6 +746,82 @@ export class PropAmmRouter {
       blockTimestamp: blockTimeSecs(snapshot),
     };
   }
+}
+
+/** True when the node rejected the RPC method itself as unknown or unsupported. */
+function isUnsupportedMethod(error: unknown): boolean {
+  return (
+    error instanceof BaseError &&
+    error.walk(
+      (inner) =>
+        inner instanceof MethodNotFoundRpcError || inner instanceof MethodNotSupportedRpcError,
+    ) !== null
+  );
+}
+
+/** Block overrides for a simulation: present only when the overrides pinned a block. */
+function toBlockOverrides(
+  blockNumber: bigint | undefined,
+  blockTimestamp: bigint | undefined,
+): { number?: bigint; time?: bigint } | undefined {
+  if (blockNumber === undefined && blockTimestamp === undefined) return undefined;
+  return {
+    ...(blockNumber !== undefined && { number: blockNumber }),
+    ...(blockTimestamp !== undefined && { time: blockTimestamp }),
+  };
+}
+
+/**
+ * Decode a split swap's legs (router `Swapped` logs, in log order) and its
+ * `FrontendFeeCharged`, ignoring logs from any other address. Throws when no
+ * leg is found or the legs disagree on who the swap was for, since either
+ * means the logs are not one split swap.
+ */
+function decodeSplit(
+  router: Address,
+  logs: readonly Log[],
+  context: string,
+): { legs: SplitLeg[]; grossOut: bigint; recipient: Address; fee?: FeeCharged } {
+  const routerLogs = logs.filter((log) => isAddressEqual(log.address, router));
+  const swaps = parseEventLogs({ abi: propAmmRouterAbi, eventName: "Swapped", logs: routerLogs });
+  const [first] = swaps;
+  if (!first) {
+    throw new Error(`${context} emitted no Swapped event from ${router}`);
+  }
+  for (const { args } of swaps) {
+    if (
+      !isAddressEqual(args.recipient, first.args.recipient) ||
+      !isAddressEqual(args.sender, first.args.sender) ||
+      !isAddressEqual(args.tokenIn, first.args.tokenIn) ||
+      !isAddressEqual(args.tokenOut, first.args.tokenOut)
+    ) {
+      throw new Error(`${context} emitted Swapped events from ${router} for different swaps`);
+    }
+  }
+
+  const fees = parseEventLogs({
+    abi: propAmmRouterAbi,
+    eventName: "FrontendFeeCharged",
+    logs: routerLogs,
+  });
+  if (fees.length > 1) {
+    throw new Error(`${context} emitted ${fees.length} FrontendFeeCharged events from ${router}`);
+  }
+  const [feeCharged] = fees;
+
+  const legs = swaps.map(({ args }) => ({
+    venue: args.marketMaker,
+    amountIn: args.amountIn,
+    amountOut: args.amountOut,
+  }));
+  return {
+    legs,
+    grossOut: legs.reduce((sum, leg) => sum + leg.amountOut, 0n),
+    recipient: first.args.recipient,
+    ...(feeCharged && {
+      fee: { recipient: feeCharged.args.feeRecipient, amount: feeCharged.args.feeAmount },
+    }),
+  };
 }
 
 /** True when the error carries an on-chain revert, rather than a transport failure. */
@@ -481,6 +849,12 @@ const QUOTE_SELECTORS = {
   single: "quoteVenueV1",
   selected: "quoteSelectedVenuesV1",
 } as const;
+
+/** Split swap selectors (plain / frontend-fee). */
+const SPLIT_SELECTORS = { plain: "swapSplitV1", withFee: "swapSplitWithFeeV1" } as const;
+
+/** How far past the simulated block time `quoteSplit` sets the swap deadline, in seconds. */
+const SPLIT_QUOTE_DEADLINE_SECS = 3600;
 
 /** Swap selector pairs (plain / frontend-fee) per venue-restriction mode. */
 const SWAP_SELECTORS = {

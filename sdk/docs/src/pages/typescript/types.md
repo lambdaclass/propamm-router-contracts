@@ -58,7 +58,7 @@ interface SwapResult {
   amountOut: bigint;
   executedVenue: Address;
   recipient: Address;
-  fee?: { recipient: Address; amount: bigint };
+  fee?: FeeCharged;
 }
 ```
 
@@ -70,6 +70,117 @@ interface SwapResult {
 - `recipient` — who received `tokenOut`.
 - `fee` — present when the swap charged a frontend fee (from
   `FrontendFeeCharged`).
+
+## FeeCharged
+
+Frontend fee a mined swap actually charged, from its `FrontendFeeCharged`
+event.
+
+```ts
+interface FeeCharged {
+  recipient: Address;
+  amount: bigint;
+}
+```
+
+## SplitLeg
+
+One leg of a [split swap](/typescript/router/swap#split-swaps), from its
+router `Swapped` event.
+
+```ts
+interface SplitLeg {
+  venue: Address;
+  amountIn: bigint;
+  amountOut: bigint;
+}
+```
+
+- `venue` — the venue that filled the leg, or the Uniswap fallback router for
+  the remainder leg.
+- `amountIn` — input assigned to the leg.
+- `amountOut` — the leg's **gross** output, before any frontend fee.
+
+## SplitSwapResult
+
+Decoded outcome of a mined split swap, from
+[`waitForSplitSwap`](/typescript/router/waitForSwap#waitforsplitswap) or
+`swapSplitAndWait`.
+
+```ts
+interface SplitSwapResult {
+  hash: Hash;
+  receipt: TransactionReceipt;
+  amountIn: bigint;
+  amountOut: bigint;
+  legs: SplitLeg[];
+  recipient: Address;
+  fee?: FeeCharged;
+}
+```
+
+- `amountIn` — sum of the legs' inputs.
+- `amountOut` — **net** output delivered to `recipient`: the sum of the legs'
+  outputs minus `fee.amount`.
+- `legs` — executed legs in execution order; the Uniswap remainder, if any, is
+  last.
+- `fee` — present when the swap charged a frontend fee.
+
+## SplitSwapOptions
+
+Per-swap options accepted by [`swapSplit`](/typescript/router/swap#split-swaps)
+and `swapSplitAndWait`.
+
+```ts
+interface SplitSwapOptions {
+  frontendFee?: FrontendFee;
+  gasLimit?: bigint;
+}
+```
+
+- `frontendFee` — skim a [frontend fee](#frontendfee) from the output; routes
+  the call through `swapSplitWithFeeV1`.
+- `gasLimit` — explicit transaction gas limit; read the effective value with
+  [`gasLimitForSplit`](/typescript/router/swap#gas).
+
+There is no `venues` option: a split always plans over the whole whitelist.
+
+## SplitQuote
+
+Result of [`quoteSplit`](/typescript/router/quote#quotesplit).
+
+```ts
+interface SplitQuote {
+  amountOut: bigint;
+  legs: SplitLeg[];
+  gasUsed: bigint;
+  blockNumber?: bigint;
+}
+```
+
+- `amountOut` — simulated output, **net** of the fee when one is set.
+- `legs` — simulated legs in execution order (gross outputs).
+- `gasUsed` — gas used by the simulated swap call.
+- `blockNumber` — the block the simulation was pinned to, when overrides
+  applied.
+
+## SplitQuoteOptions
+
+Per-call options accepted by [`quoteSplit`](/typescript/router/quote#quotesplit).
+
+```ts
+interface SplitQuoteOptions {
+  overrides?: OverridesSource | OverridesSnapshot | null;
+  bebopDefault?: boolean;
+  account?: Address;
+  frontendFee?: FrontendFee;
+}
+```
+
+- `overrides` / `bebopDefault` — as in [`QuoteOptions`](#quoteoptions).
+- `account` — simulated sender; must hold `amountIn` of `tokenIn`. Defaults
+  to the client's signer address.
+- `frontendFee` — simulate `swapSplitWithFeeV1` with this fee.
 
 ## SwapOptions
 

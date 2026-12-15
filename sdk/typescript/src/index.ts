@@ -5,10 +5,16 @@ export type { ContractClientOptions, ProvidedClients, ReadParams, WriteParams } 
 
 export { MAINNET_ROUTER, PropAmmRouter } from "./router/index.js";
 export type {
+  FeeCharged,
   FrontendFee,
   PropAmmRouterOptions,
   Quote,
   QuoteOptions,
+  SplitLeg,
+  SplitQuote,
+  SplitQuoteOptions,
+  SplitSwapOptions,
+  SplitSwapResult,
   SwapOptions,
   SwapParams,
   SwapResult,

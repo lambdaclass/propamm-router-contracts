@@ -20,7 +20,9 @@ await router.waitForSwap(hash);
 
 The decoded swap outcome.
 
-Throws if the transaction reverted or emitted no `Swapped` event.
+Throws if the transaction reverted or emitted no `Swapped` event. Also throws
+when the receipt carries more than one router `Swapped` event: that is a
+split swap, decode it with [`waitForSplitSwap`](#waitforsplitswap).
 
 ## Parameters
 
@@ -29,3 +31,23 @@ Throws if the transaction reverted or emitted no `Swapped` event.
 - **Type:** `Hash`
 
 Hash returned by any swap method.
+
+## waitForSplitSwap
+
+Wait until a [split swap](/typescript/router/swap#split-swaps) is mined and
+decode every leg from the router's `Swapped` events, in execution order, plus
+`FrontendFeeCharged` when present. Logs from other addresses are ignored.
+
+```ts
+waitForSplitSwap(hash: Hash): Promise<SplitSwapResult>
+```
+
+```ts
+const hash = await router.swapSplit(params);
+const { amountOut, legs, fee } = await router.waitForSplitSwap(hash);
+```
+
+Returns [`SplitSwapResult`](/typescript/types#splitswapresult): `amountOut` is
+the net amount delivered (the legs' gross outputs minus `fee.amount`).
+
+Throws if the transaction reverted or emitted no `Swapped` event.

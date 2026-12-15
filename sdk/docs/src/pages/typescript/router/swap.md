@@ -134,6 +134,7 @@ named venue is cheapest; the all-venues requote is highest):
 | all (no `venues`) | 4,500,000 | 4,700,000 |
 | several | 4,500,000 | 4,700,000 |
 | one | 2,100,000 | 2,200,000 |
+| split (`swapSplit`) | 6,000,000 | 6,200,000 |
 
 The bound covers every whitelisted venue's costliest quote, the costliest
 execution path (a venue under-fills and the Uniswap fallback runs), and the fee
@@ -165,4 +166,97 @@ router.gasLimitFor({ gasLimit: 5_000_000n }); // explicit override → 5000000n
 // fee preview
 const gasPrice = await client.publicClient.getGasPrice();
 const maxFeeWei = router.gasLimitFor({ venues }) * gasPrice;
+```
+
+## Split swaps
+
+`swapSplit` splits one exact-input swap across the whitelisted venues instead
+of routing it through the single best one. The router plans the split
+**on-chain** in the same transaction: it probes every whitelisted venue,
+places up to `MAX_LEGS` (5) propAMM legs, and sends any remainder, plus the
+input of any leg that fails at execution, to Uniswap V3 as one coalesced
+leg. It takes the same [`SwapParams`](/typescript/types#swapparams) as `swap`
+and returns the transaction hash; `swapSplitAndWait` also waits and decodes
+the legs.
+
+```ts
+swapSplit(params: SwapParams, opts?: SplitSwapOptions): Promise<Hash>
+swapSplitAndWait(params: SwapParams, opts?: SplitSwapOptions): Promise<SplitSwapResult>
+waitForSplitSwap(hash: Hash): Promise<SplitSwapResult>
+gasLimitForSplit(opts?: SplitSwapOptions): bigint
+```
+
+```ts
+import { applySlippage, deadlineIn, parseUnits } from "propamm/common/helpers";
+import { USDC, WETH } from "propamm/common/tokens";
+import { account, router } from "./config";
+
+const amountIn = parseUnits("50000", 6);
+const quote = await router.quoteSplit(USDC, WETH, amountIn); // simulates from the signer
+
+await router.approve(USDC, amountIn);
+const result = await router.swapSplitAndWait({
+  tokenIn: USDC,
+  tokenOut: WETH,
+  amountIn,
+  amountOutMin: applySlippage(quote.amountOut, 30), // set it tight, see below
+  recipient: account.address,
+  deadline: deadlineIn(300),
+});
+for (const leg of result.legs) console.log(leg.venue, leg.amountIn, leg.amountOut);
+```
+
+[`SplitSwapOptions`](/typescript/types#splitswapoptions) has only
+`frontendFee` and `gasLimit`; there is no `venues` option, since a split
+always plans over the whole whitelist. With `frontendFee` set the call goes
+through `swapSplitWithFeeV1`, and `amountOutMin` is the **net** minimum after
+the fee.
+
+### Legs and fees
+
+The router emits one `Swapped` event per executed leg, in execution order,
+with the Uniswap remainder last (its `venue` is
+[`fallbackSwapRouter()`](/typescript/router/views#fallbackswaprouter)).
+[`waitForSplitSwap`](/typescript/router/waitForSwap#waitforsplitswap) decodes
+them into [`SplitSwapResult`](/typescript/types#splitswapresult):
+
+- `legs[i].amountOut` is the leg's **gross** output, as emitted.
+- `amountOut` is the **net** amount delivered to `recipient`: the sum of the
+  legs' outputs minus `fee.amount` (`fee` comes from `FrontendFeeCharged`).
+- `amountIn` is the sum of the legs' inputs, which equals the swapped input.
+
+### Set `amountOutMin` tight
+
+The plan is recomputed at execution, so the executed legs can differ from a
+[`quoteSplit`](/typescript/router/quote#quotesplit) simulation. A leg that
+fails at execution has its input absorbed into the Uniswap remainder, which is
+floored only by the aggregate shortfall against `amountOutMin`. That
+shortfall is zero whenever the legs that filled already clear
+`amountOutMin`, so the merged slice is exposed to MEV in the common case.
+`amountOutMin` is the only protection: derive it from a fresh quote with a
+small slippage.
+
+### Availability
+
+Split swaps revert `TooManyVenues` once the whitelist grows past the router's
+[`maxSplitVenues()`](/typescript/router/views#maxsplitvenues). Check
+[`isSplitAvailable()`](/typescript/router/views#issplitavailable) first:
+
+```ts
+if (!(await router.isSplitAvailable())) {
+  // fall back to router.swap(...)
+}
+```
+
+### Gas
+
+Split swaps attach the `swapSplitV1` / `swapSplitWithFeeV1` gas limits from
+the [table above](#gas-limits). `gasLimitForSplit` returns the limit
+`swapSplit` will attach: the explicit `gasLimit` if set, otherwise the
+per-function default.
+
+```ts
+router.gasLimitForSplit(); // 6000000n
+router.gasLimitForSplit({ frontendFee: { bps: 25, recipient: "0x..." } }); // 6200000n
+router.gasLimitForSplit({ gasLimit: 7_000_000n }); // 7000000n
 ```

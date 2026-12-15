@@ -81,6 +81,9 @@ export interface WriteParams extends ReadParams {
  * the Uniswap fallback runs), plus the fee skim, scaled for 63/64 gas forwarding.
  * Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every venue added to
  * the whitelist adds its quote cost to the all-venue tiers.
+ *
+ * The split entries (`swapSplitV1`, `swapSplitWithFeeV1`) are provisional and
+ * not derived from that measurement.
  */
 export const GAS_LIMIT_BY_FUNCTION: Record<string, bigint> = {
   swapV1: 4_500_000n,
@@ -89,6 +92,8 @@ export const GAS_LIMIT_BY_FUNCTION: Record<string, bigint> = {
   swapViaSelectedVenuesWithFeeV1: 4_700_000n,
   swapViaVenueV1: 2_100_000n,
   swapViaVenueWithFeeV1: 2_200_000n,
+  swapSplitV1: 6_000_000n,
+  swapSplitWithFeeV1: 6_200_000n,
 };
 
 export interface CallParams extends WriteParams {

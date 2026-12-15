@@ -98,3 +98,26 @@ paused(): Promise<boolean>
 Whether swaps are paused. Quote functions remain callable while paused.
 
 **Returns** `boolean`
+
+## isSplitAvailable
+
+```ts
+isSplitAvailable(): Promise<boolean>
+```
+
+Whether [split swaps](/typescript/router/swap#split-swaps) can run: `false`
+once the whitelist has grown past `maxSplitVenues()`, at which point
+`swapSplit` reverts `TooManyVenues`. Every other entrypoint is unaffected.
+
+**Returns** `boolean`
+
+## maxSplitVenues
+
+```ts
+maxSplitVenues(): Promise<bigint>
+```
+
+The largest whitelist a split swap will plan over (20 by default, set by the
+router's admin).
+
+**Returns** `bigint`

@@ -95,3 +95,75 @@ const subset = await router.quote(ETH_SENTINEL, USDC, parseEther("1"), {
   venues: [PAMMS.fermi, PAMMS.bebop],
 });
 ```
+
+## quoteSplit
+
+Quote a [split swap](/typescript/router/swap#split-swaps). There is no
+on-chain split quote, so the SDK **simulates** the swap with `eth_simulateV1`
+under the same state and block overrides as `quote`. The simulated block runs
+`approve(router, 0)`, `approve(router, amountIn)` and the split swap from
+`opts.account`, with `amountOutMin = 0` and the account as recipient. ETH input
+(`ETH_SENTINEL`) skips the approvals and attaches `amountIn` as `value`.
+
+```ts
+quoteSplit(
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+  opts?: SplitQuoteOptions,
+): Promise<SplitQuote>
+```
+
+```ts
+import { parseUnits } from "propamm/common/helpers";
+import { USDC, WETH } from "propamm/common/tokens";
+import { router } from "./config";
+
+const { amountOut, legs, gasUsed, blockNumber } = await router.quoteSplit(
+  USDC,
+  WETH,
+  parseUnits("50000", 6),
+  { account: "0x..." }, // must hold 50,000 USDC
+);
+```
+
+A runnable version lives in `examples/split-quote.ts`.
+
+### Requirements
+
+- **The RPC must implement `eth_simulateV1`.** Not every node does; on one
+  that doesn't, `quoteSplit` throws
+  `this RPC does not support eth_simulateV1, which quoteSplit needs`.
+- **The account must hold `amountIn` of `tokenIn`** (or the ETH). Nonce and
+  gas-price checks are off (`validation: false`) and the simulation sets its own
+  allowance, but the router still pulls the input. `account` defaults to the
+  client's signer; without either, `quoteSplit` throws.
+
+### Returns
+
+[`SplitQuote`](/typescript/types#splitquote)
+
+- `amountOut`: the swap's return value, **net** of the fee when
+  `frontendFee` is set.
+- `legs`: the simulated legs in execution order, with gross outputs.
+- `gasUsed`: gas used by the simulated swap call.
+- `blockNumber`: the block the simulation was pinned to, when overrides
+  applied.
+
+When the simulated swap reverts, `quoteSplit` throws the router's named error
+(e.g. `TooManyVenues`, `ZeroAmount`), the same error type `quote` throws.
+
+### A simulation, not a commitment
+
+The quote is one simulation at one block. The router re-plans the split when
+the transaction executes, so the executed legs and output can differ.
+`amountOutMin` is the only protection, so set it tight (see
+[Set `amountOutMin` tight](/typescript/router/swap#set-amountoutmin-tight)).
+
+### opts (optional)
+
+- **Type:** [`SplitQuoteOptions`](/typescript/types#splitquoteoptions)
+
+`overrides` and `bebopDefault` work as in [`QuoteOptions`](/typescript/types#quoteoptions).
+`account` is the simulated sender. `frontendFee` simulates
+`swapSplitWithFeeV1`, so `amountOut` comes back net of the fee.

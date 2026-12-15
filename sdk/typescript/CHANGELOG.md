@@ -2,6 +2,39 @@
 
 All notable changes to the TypeScript SDK (`propamm`) are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Split swaps.** `PropAmmRouter.swapSplit` / `swapSplitAndWait` send
+  `swapSplitV1` (or `swapSplitWithFeeV1` when `SplitSwapOptions.frontendFee` is
+  set), which plans the split on-chain over the whole whitelist: up to
+  `MAX_LEGS` (5) propAMM legs plus one coalesced Uniswap V3 leg for the
+  remainder. `waitForSplitSwap` decodes every router `Swapped` event into
+  `SplitSwapResult.legs` (gross per-leg amounts, execution order) and reports
+  the net `amountOut` (the legs' sum minus the frontend fee).
+- `PropAmmRouter.quoteSplit`, which simulates a split swap with
+  `eth_simulateV1` under the same state and block overrides `quote` uses and
+  returns `SplitQuote` (net `amountOut`, legs, `gasUsed`, pinned
+  `blockNumber`). The simulated account must hold `amountIn` of `tokenIn`;
+  RPCs without `eth_simulateV1` fail with a specific error.
+- `isSplitAvailable()` and `maxSplitVenues()` views, and `gasLimitForSplit`.
+- `swapSplitV1: 6,000,000` and `swapSplitWithFeeV1: 6,200,000` in
+  `GAS_LIMIT_BY_FUNCTION`.
+- The split functions, `isSplitAvailable`, `MAX_LEGS` and the split errors
+  (`ZeroAmount`, `AmountTooLarge`, `TooManyVenues`,
+  `QuoteBalanceInvariantViolated`, `SplitAllocationMismatch`) in
+  `propAmmRouterAbi`, so split reverts decode by name.
+- Types `SplitSwapOptions`, `SplitSwapResult`, `SplitLeg`, `SplitQuote`,
+  `SplitQuoteOptions`, and `FeeCharged` (now the type of `SwapResult.fee`).
+- `examples/split-quote.ts`.
+
+### Changed
+
+- `waitForSwap` now throws when the receipt carries more than one router
+  `Swapped` event (a split swap), pointing to `waitForSplitSwap`, instead of
+  reporting the first leg as the whole swap.
+
 ## [1.13.1] - 2026-12-02
 
 ### Fixed
