@@ -204,7 +204,8 @@ import { account, client, router } from "./config";
 const amountIn = parseUnits("50000", 6);
 const quote = await router.quoteSplit(USDC, WETH, amountIn); // simulates from the signer
 
-await client.waitForTransaction(await router.approve(USDC, amountIn));
+const approval = await client.waitForTransaction(await router.approve(USDC, amountIn));
+if (approval.status !== "success") throw new Error("approval reverted");
 const result = await router.swapSplitAndWait({
   tokenIn: USDC,
   tokenOut: WETH,

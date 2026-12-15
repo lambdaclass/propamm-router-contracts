@@ -62,7 +62,9 @@ interface SwapResult {
 }
 ```
 
-- `hash` / `receipt` — the transaction and its receipt.
+- `hash` / `receipt` — the mined transaction and its receipt. `hash` is the
+  receipt's `transactionHash`, which differs from the hash passed in when the
+  transaction was replaced (sped up or cancelled) in the mempool.
 - `amountIn` — input pulled from the sender (from the `Swapped` event).
 - `amountOut` — output delivered to the recipient, net of any fee.
 - `executedVenue` — the venue that actually filled, or the Uniswap fallback
@@ -119,6 +121,8 @@ interface SplitSwapResult {
 }
 ```
 
+- `hash` / `receipt` — as in [`SwapResult`](#swapresult): `hash` is the mined
+  receipt's `transactionHash`.
 - `amountIn` — sum of the legs' inputs.
 - `amountOut` — **net** output as emitted: the sum of the legs' outputs minus
   `fee.amount`. With a fee and an output token that takes a cut on transfer,

@@ -149,9 +149,10 @@ A runnable version lives in `examples/split-quote.ts`.
 [`SplitQuote`](/typescript/types#splitquote)
 
 - `amountOut`: the swap's return value, what the recipient receives, **net**
-  of the fee when `frontendFee` is set. It is never more than the legs'
-  outputs minus the fee; with a fee and an output token that takes a cut on
-  transfer it is less.
+  of the fee when `frontendFee` is set. Without a fee it equals the legs'
+  outputs; with a fee it equals the legs' outputs minus the fee for ETH
+  output, and is at most that for an ERC-20 output (less when the token takes
+  a cut on transfer).
 - `legs`: the simulated legs in execution order, with gross outputs.
 - `gasUsed`: gas used by the simulated swap call.
 - `blockNumber`: the block number the node simulated, when overrides
@@ -169,12 +170,21 @@ when it does not match:
 - every leg's sender and recipient must be the account, and its tokens the
   requested `tokenIn` / `tokenOut`;
 - the legs' inputs must add up to `amountIn`;
-- a `FrontendFeeCharged` must be present exactly when a fee was requested,
-  paid to the requested recipient. The router floors the fee and skips the
-  event when it rounds to zero, so a dust-sized output may carry none;
-- with overrides, the node must have simulated the snapshot's block;
-- the router events are decoded strictly, a fee may not precede a leg, and
-  the return value may not exceed the legs' outputs minus the fee.
+- a `FrontendFeeCharged` must be present exactly when a fee was requested
+  and is due, with the requested recipient, `tokenOut` as its token, the
+  account as payer, and `floor(legs' outputs × bps / 10000)` as its amount.
+  The router floors the fee and skips the event when it rounds to zero, so a
+  dust-sized output carries none;
+- the return value must match the events as described under `amountOut`
+  above;
+- with overrides, the node must have simulated the snapshot's block number
+  and timestamp;
+- the router events are decoded strictly (exact topic count and data length),
+  and a fee may not precede a leg.
+
+These checks catch a simulation of a different trade, not a dishonest node:
+the SDK trusts its RPC node's simulation output, and a node returning
+contradictory fields is out of scope.
 
 ### A simulation, not a commitment
 

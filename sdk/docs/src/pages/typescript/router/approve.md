@@ -14,7 +14,8 @@ import { parseUnits } from "propamm/common/helpers";
 import { USDC } from "propamm/common/tokens";
 
 const hash = await router.approve(USDC, parseUnits("100", 6));
-await client.waitForTransaction(hash);
+const receipt = await client.waitForTransaction(hash);
+if (receipt.status !== "success") throw new Error("approval reverted");
 ```
 
 ## Returns

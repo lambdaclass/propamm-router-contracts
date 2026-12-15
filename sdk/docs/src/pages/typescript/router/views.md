@@ -95,7 +95,9 @@ const venues = await router.getWhitelistedVenues();
 paused(): Promise<boolean>
 ```
 
-Whether swaps are paused. Quote functions remain callable while paused.
+Whether swaps are paused. Quote functions remain callable while paused, but
+[`quoteSplit`](/typescript/router/quote#quotesplit) simulates a
+`whenNotPaused` entrypoint, so it reverts `EnforcedPause()` while paused.
 
 **Returns** `boolean`
 

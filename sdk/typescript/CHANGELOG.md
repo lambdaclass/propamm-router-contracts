@@ -22,8 +22,9 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
   the parent of the snapshot's block, otherwise on `latest`. The simulated
   account must hold `amountIn` of `tokenIn`; RPCs without `eth_simulateV1`
   fail with a specific error. Every simulated call must succeed, and the
-  result is checked against the request (account, tokens, input, fee
-  recipient, block).
+  result is checked against the request: account, tokens, input, the fee
+  event (recipient, token, payer, amount), the return value against the
+  events, and the simulated block number and timestamp.
 - `isSplitAvailable()` and `maxSplitVenues()` views, and `gasLimitForSplit`.
 - `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` in
   `GAS_LIMIT_BY_FUNCTION`. They cover USDC↔WETH splits up to about $1M;
@@ -46,8 +47,12 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
   Both checks read only the receipt, so they also catch splits sent through
   another contract. A one-leg split without a fee decodes correctly.
 - Router `Swapped` / `FrontendFeeCharged` logs are now decoded strictly
-  (`decodeEventLog`) in `waitForSwap`, `waitForSplitSwap` and `quoteSplit`: a
-  malformed router log throws instead of being skipped.
+  (`decodeEventLog`, exact topic count and data length) in `waitForSwap`,
+  `waitForSplitSwap` and `quoteSplit`: a malformed router log throws instead
+  of being skipped.
+- `waitForSwap` / `swapAndWait` return `hash` from the mined receipt
+  (`receipt.transactionHash`), which differs from the hash passed in when the
+  transaction was replaced in the mempool.
 
 ## [1.13.1] - 2026-12-02
 

@@ -75,7 +75,8 @@ const amountIn = parseUnits("100", 6); // 100 USDC
 const { amountOut, venue } = await router.quote(USDC, WETH, amountIn);
 
 // ERC-20 input requires router allowance; wait for it before swapping
-await client.waitForTransaction(await router.approve(USDC, amountIn));
+const approval = await client.waitForTransaction(await router.approve(USDC, amountIn));
+if (approval.status !== "success") throw new Error("approval reverted");
 
 const hash = await router.swap({
   tokenIn: USDC,
