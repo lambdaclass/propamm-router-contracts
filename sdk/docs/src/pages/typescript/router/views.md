@@ -105,9 +105,12 @@ Whether swaps are paused. Quote functions remain callable while paused.
 isSplitAvailable(): Promise<boolean>
 ```
 
-Whether [split swaps](/typescript/router/swap#split-swaps) can run: `false`
-once the whitelist has grown past `maxSplitVenues()`, at which point
-`swapSplit` reverts `TooManyVenues`. Every other entrypoint is unaffected.
+Whether the whitelist is small enough for
+[split swaps](/typescript/router/swap#split-swaps): it only compares the
+whitelist size with `maxSplitVenues()`. Once the whitelist has grown past it,
+`swapSplit` reverts `TooManyVenues`; every other entrypoint is unaffected.
+It does not check [`paused()`](#paused): while the router is paused both split
+entrypoints revert `EnforcedPause()` regardless.
 
 **Returns** `boolean`
 

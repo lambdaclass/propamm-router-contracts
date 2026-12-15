@@ -142,11 +142,14 @@ skim. A transaction is only charged for the gas it uses, but the sender's
 balance must cover the limit times the max fee per gas.
 
 The split row is not such a bound: split planning gas grows with the order
-size, so no fixed limit covers every order. It covers splits up to about $1M
-(the most a $1M USDC↔WETH split needed, in repeated runs against the live
-whitelist, was about 6.3M gas); a $2.5M split took between 7.7M and 23M. For
-larger orders set `SplitSwapOptions.gasLimit`. In those runs, a split given less gas than it needed
-reverted rather than filling differently.
+size and with the whitelist, so no fixed limit covers every order. It was
+sampled on USDC↔WETH against the live 14-venue whitelist and covers splits up
+to about $1M (the most a $1M split needed was about 6.3M gas). A $2.5M split
+took 7.7M–23.2M (median 10.4M); for larger orders set
+`SplitSwapOptions.gasLimit`. EIP-7825 caps a transaction at 16,777,216 gas, so
+a split that needs more cannot execute at all: size the order down or use
+`swap`. In those runs, a split given less gas than it needed reverted rather
+than filling differently.
 
 Pass [`SwapOptions.gasLimit`](/typescript/types#swapoptions) to override the
 default for a call.
@@ -196,12 +199,12 @@ gasLimitForSplit(opts?: SplitSwapOptions): bigint
 ```ts
 import { applySlippage, deadlineIn, parseUnits } from "propamm/common/helpers";
 import { USDC, WETH } from "propamm/common/tokens";
-import { account, router } from "./config";
+import { account, client, router } from "./config";
 
 const amountIn = parseUnits("50000", 6);
 const quote = await router.quoteSplit(USDC, WETH, amountIn); // simulates from the signer
 
-await router.approve(USDC, amountIn);
+await client.waitForTransaction(await router.approve(USDC, amountIn));
 const result = await router.swapSplitAndWait({
   tokenIn: USDC,
   tokenOut: WETH,
@@ -228,9 +231,15 @@ with the Uniswap remainder last (its `venue` is
 them into [`SplitSwapResult`](/typescript/types#splitswapresult):
 
 - `legs[i].amountOut` is the leg's **gross** output, as emitted.
-- `amountOut` is the **net** amount delivered to `recipient`: the sum of the
-  legs' outputs minus `fee.amount` (`fee` comes from `FrontendFeeCharged`).
+- `amountOut` is the **net** amount as emitted: the sum of the legs' outputs
+  minus `fee.amount` (`fee` comes from `FrontendFeeCharged`). With a fee and
+  an output token that takes a cut on transfer, the recipient receives less;
+  the router measures that amount but emits no event carrying it.
 - `amountIn` is the sum of the legs' inputs, which equals the swapped input.
+
+A split emits its `FrontendFeeCharged` after every leg, while regular fee
+swaps emit it before their `Swapped`; the SDK uses that order to tell them
+apart (see [`waitForSwap`](/typescript/router/waitForSwap)).
 
 ### Set `amountOutMin` tight
 

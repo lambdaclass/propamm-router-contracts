@@ -12,18 +12,23 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
   `MAX_LEGS` (5) propAMM legs plus one coalesced Uniswap V3 leg for the
   remainder. `waitForSplitSwap` decodes every router `Swapped` event into
   `SplitSwapResult.legs` (gross per-leg amounts, execution order) and reports
-  the net `amountOut` (the legs' sum minus the frontend fee).
+  the net `amountOut` as emitted (the legs' sum minus the frontend fee). It
+  expects exactly one split and throws on a fee before a leg, on more than one
+  fee, and on legs that disagree on sender, tokens or recipient.
 - `PropAmmRouter.quoteSplit`, which simulates a split swap with
   `eth_simulateV1` under the same state and block overrides `quote` uses and
-  returns `SplitQuote` (net `amountOut`, legs, `gasUsed`, pinned
-  `blockNumber`). With overrides the simulation builds on the parent of the
-  snapshot's block, otherwise on `latest`. The simulated account must hold
-  `amountIn` of `tokenIn`; RPCs without `eth_simulateV1` fail with a specific
-  error.
+  returns `SplitQuote` (the swap's return value as the net `amountOut`, legs,
+  `gasUsed`, simulated `blockNumber`). With overrides the simulation builds on
+  the parent of the snapshot's block, otherwise on `latest`. The simulated
+  account must hold `amountIn` of `tokenIn`; RPCs without `eth_simulateV1`
+  fail with a specific error. Every simulated call must succeed, and the
+  result is checked against the request (account, tokens, input, fee
+  recipient, block).
 - `isSplitAvailable()` and `maxSplitVenues()` views, and `gasLimitForSplit`.
 - `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` in
-  `GAS_LIMIT_BY_FUNCTION`. They cover splits up to about $1M; larger orders
-  need an explicit `gasLimit`.
+  `GAS_LIMIT_BY_FUNCTION`. They cover USDC↔WETH splits up to about $1M;
+  larger orders need an explicit `gasLimit`, and a split needing more than the
+  EIP-7825 cap of 16,777,216 gas cannot execute at all.
 - The split functions, `isSplitAvailable`, `MAX_LEGS` and the split errors
   (`ZeroAmount`, `AmountTooLarge`, `TooManyVenues`,
   `QuoteBalanceInvariantViolated`, `SplitAllocationMismatch`) in
@@ -34,13 +39,15 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
 
 ### Changed
 
-- `waitForSwap` now rejects split swaps, pointing to `waitForSplitSwap`,
-  instead of reporting the first leg as the whole swap: it throws when the
-  transaction calls `swapSplitV1` / `swapSplitWithFeeV1` on the router
-  directly, or when the receipt carries more than one router `Swapped` event.
-  It now also fetches the transaction (one extra RPC call); `swapAndWait`
-  does not, since it knows which function it sent. A one-leg split sent
-  through another contract still cannot be detected.
+- `waitForSwap` now rejects router logs that are not one regular swap,
+  instead of reporting the first leg of a split as the whole swap: it throws
+  on more than one router `Swapped` event, and on a `FrontendFeeCharged` after
+  the `Swapped` (a split with a fee; regular fee swaps emit the fee first).
+  Both checks read only the receipt, so they also catch splits sent through
+  another contract. A one-leg split without a fee decodes correctly.
+- Router `Swapped` / `FrontendFeeCharged` logs are now decoded strictly
+  (`decodeEventLog`) in `waitForSwap`, `waitForSplitSwap` and `quoteSplit`: a
+  malformed router log throws instead of being skipped.
 
 ## [1.13.1] - 2026-12-02
 

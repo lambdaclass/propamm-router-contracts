@@ -120,8 +120,9 @@ interface SplitSwapResult {
 ```
 
 - `amountIn` — sum of the legs' inputs.
-- `amountOut` — **net** output delivered to `recipient`: the sum of the legs'
-  outputs minus `fee.amount`.
+- `amountOut` — **net** output as emitted: the sum of the legs' outputs minus
+  `fee.amount`. With a fee and an output token that takes a cut on transfer,
+  the recipient receives less; the router emits no event carrying that amount.
 - `legs` — executed legs in execution order; the Uniswap remainder, if any, is
   last.
 - `fee` — present when the swap charged a frontend fee.
@@ -158,10 +159,11 @@ interface SplitQuote {
 }
 ```
 
-- `amountOut` — simulated output, **net** of the fee when one is set.
+- `amountOut` — the simulated swap's return value: what the recipient
+  receives, **net** of the fee when one is set.
 - `legs` — simulated legs in execution order (gross outputs).
 - `gasUsed` — gas used by the simulated swap call.
-- `blockNumber` — the block the simulation was pinned to, when overrides
+- `blockNumber` — the block number the node simulated, when overrides
   applied.
 
 ## SplitQuoteOptions

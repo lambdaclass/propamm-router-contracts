@@ -83,11 +83,13 @@ export interface WriteParams extends ReadParams {
  * the whitelist adds its quote cost to the all-venue tiers.
  *
  * The split entries (`swapSplitV1`, `swapSplitWithFeeV1`) cannot be bounded
- * that way: split planning gas grows with the order size, so no fixed limit
- * covers every order. They are the most gas a split needed in repeated runs
- * against the live 14-venue whitelist with Titan's pAMM state (~6.3M, a $1M
- * USDC↔WETH order), scaled for 63/64 forwarding, plus 15% headroom. Larger
- * orders need more ($2.5M took 7.7M–23M): pass an explicit `gasLimit` for them.
+ * that way: split planning gas grows with the order size and the whitelist, so
+ * no fixed limit covers every order. They are the most gas a split needed in
+ * repeated USDC↔WETH runs against the live 14-venue whitelist with Titan's pAMM
+ * state (~6.3M, a $1M order), scaled for 63/64 forwarding, plus 15% headroom.
+ * Larger orders need more ($2.5M took 7.7M–23.2M, median 10.4M): pass an
+ * explicit `gasLimit`. EIP-7825 caps a transaction at 16,777,216 gas, so a
+ * split needing more cannot execute at all; size the order down or use `swap`.
  */
 export const GAS_LIMIT_BY_FUNCTION: Record<string, bigint> = {
   swapV1: 4_500_000n,

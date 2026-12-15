@@ -9,13 +9,14 @@ import {
   ContractFunctionRevertedError,
   MethodNotFoundRpcError,
   MethodNotSupportedRpcError,
+  decodeEventLog,
+  encodeEventTopics,
+  encodeFunctionData,
   erc20Abi,
-  getAbiItem,
+  hexToBigInt,
   isAddressEqual,
-  parseEventLogs,
-  toFunctionSelector,
+  size,
   zeroAddress,
-  type AbiFunction,
   type Address,
   type Hash,
   type Hex,
@@ -165,7 +166,11 @@ export interface SplitSwapResult {
   receipt: TransactionReceipt;
   /** Sum of the legs' inputs. */
   amountIn: bigint;
-  /** NET output delivered to `recipient`: the legs' gross outputs minus the fee. */
+  /**
+   * NET output as emitted: the legs' gross outputs minus the fee. With a fee
+   * and an output token that takes a cut on transfer, the recipient receives
+   * less; the router measures that amount but emits no event carrying it.
+   */
   amountOut: bigint;
   /** Executed legs in execution order; the Uniswap remainder, if any, is last. */
   legs: SplitLeg[];
@@ -192,7 +197,10 @@ export interface SplitQuote {
   legs: SplitLeg[];
   /** Gas used by the simulated swap call. */
   gasUsed: bigint;
-  /** Block number the simulation was pinned to, when overrides were applied. */
+  /**
+   * Block number the node simulated, when overrides were applied (checked to
+   * be the snapshot's block).
+   */
   blockNumber?: bigint;
 }
 
@@ -311,8 +319,10 @@ export class PropAmmRouter {
    *
    * The quote is one simulation at one block: the router re-plans the split on
    * execution, so the executed legs can differ. Throws the router's named
-   * revert when the simulated swap reverts, and a specific error when the RPC
-   * does not implement `eth_simulateV1`.
+   * revert when the simulated swap reverts, an error naming the step when an
+   * approval fails, a specific error when the RPC does not implement
+   * `eth_simulateV1`, and an error when the simulated trade is not the one
+   * requested (account, tokens, input, fee or block).
    */
   async quoteSplit(
     tokenIn: Address,
@@ -347,11 +357,14 @@ export class PropAmmRouter {
     const approve = (amount: bigint) => ({
       account,
       to: tokenIn,
-      abi: erc20Abi,
-      functionName: "approve",
-      args: [this.address, amount],
+      data: encodeFunctionData({
+        abi: erc20Abi,
+        functionName: "approve",
+        args: [this.address, amount],
+      }),
     });
     // USDT reverts on a non-zero to non-zero approve, so reset the allowance first.
+    const steps = native ? [] : [`approve(router, 0)`, `approve(router, ${amountIn})`];
     const calls: readonly unknown[] = native ? [swap] : [approve(0n), approve(amountIn), swap];
 
     let blocks;
@@ -380,13 +393,33 @@ export class PropAmmRouter {
       throw error;
     }
 
-    const results = blocks[0]?.calls;
+    const [block] = blocks;
+    const results = block?.calls;
     if (blocks.length !== 1 || results?.length !== calls.length) {
       throw new Error(
         `eth_simulateV1 returned ${results?.length ?? 0} call results in ${blocks.length} ` +
           `blocks, expected ${calls.length} in 1`,
       );
     }
+    const simulatedBlock = block.number ?? undefined;
+    if (blockNumber !== undefined && simulatedBlock !== blockNumber) {
+      throw new Error(
+        `eth_simulateV1 simulated block ${block.number} instead of the requested ${blockNumber}`,
+      );
+    }
+
+    steps.forEach((step, i) => {
+      const { status, data, error } = results[i];
+      if (status !== "success") {
+        const reason = error instanceof BaseError ? error.shortMessage : error.message;
+        throw new Error(`simulated ${step} on ${tokenIn} failed: ${reason}`, { cause: error });
+      }
+      // Tokens such as USDT return nothing; any other answer must be `true`.
+      if (data !== "0x" && (size(data) !== 32 || hexToBigInt(data) !== 1n)) {
+        throw new Error(`simulated ${step} on ${tokenIn} returned ${data} instead of true`);
+      }
+    });
+
     const result = results[results.length - 1];
     if (result.status !== "success") {
       throw result.error ?? new Error(`simulated ${functionName} failed without revert data`);
@@ -399,12 +432,38 @@ export class PropAmmRouter {
     }
 
     const amountOut = result.result;
-    const split = decodeSplit(this.address, result.logs, `simulated ${functionName}`);
-    const netOut = split.grossOut - (split.fee?.amount ?? 0n);
-    if (netOut !== amountOut) {
+    const context = `simulated ${functionName}`;
+    const split = decodeSplit(this.address, result.logs, context);
+    if (
+      !isAddressEqual(split.sender, account) ||
+      !isAddressEqual(split.recipient, account) ||
+      !isAddressEqual(split.tokenIn, tokenIn) ||
+      !isAddressEqual(split.tokenOut, tokenOut)
+    ) {
       throw new Error(
-        `simulated ${functionName} returned ${amountOut} but its Swapped/FrontendFeeCharged ` +
-          `events add up to ${netOut}`,
+        `${context} swapped ${split.tokenIn} -> ${split.tokenOut} from ${split.sender} to ` +
+          `${split.recipient}, not the requested ${tokenIn} -> ${tokenOut} from and to ${account}`,
+      );
+    }
+    if (split.amountIn !== amountIn) {
+      throw new Error(`${context} legs sold ${split.amountIn} instead of ${amountIn}`);
+    }
+    if (split.fee) {
+      if (!fee || !isAddressEqual(split.fee.recipient, fee.recipient)) {
+        throw new Error(
+          `${context} charged a fee to ${split.fee.recipient}, ` +
+            `but ${fee ? `the fee recipient is ${fee.recipient}` : "no fee was requested"}`,
+        );
+      }
+    } else if (fee && (split.grossOut * BigInt(fee.bps)) / BPS_DENOMINATOR > 0n) {
+      // The router floors the fee and emits FrontendFeeCharged only when it is non-zero.
+      throw new Error(`${context} charged no fee although one was requested`);
+    }
+    const emittedNet = split.grossOut - (split.fee?.amount ?? 0n);
+    if (amountOut > emittedNet) {
+      throw new Error(
+        `${context} returned ${amountOut}, more than its Swapped/FrontendFeeCharged ` +
+          `events add up to (${emittedNet})`,
       );
     }
 
@@ -412,7 +471,7 @@ export class PropAmmRouter {
       amountOut,
       legs: split.legs,
       gasUsed: result.gasUsed,
-      ...(blockNumber !== undefined && { blockNumber }),
+      ...(blockNumber !== undefined && { blockNumber: simulatedBlock }),
     };
   }
 
@@ -459,7 +518,7 @@ export class PropAmmRouter {
 
   /** Same as `swap`, but waits for the receipt and decodes the result. */
   async swapAndWait(params: SwapParams, opts: SwapOptions = {}): Promise<SwapResult> {
-    return this.decodeSwap(await this.swap(params, opts), false);
+    return this.waitForSwap(await this.swap(params, opts));
   }
 
   /**
@@ -480,40 +539,20 @@ export class PropAmmRouter {
    * Wait until a swap transaction is mined and decode its outcome from the
    * router's `Swapped` (and, when present, `FrontendFeeCharged`) events.
    * Throws if the transaction reverted or emitted no `Swapped` event, and for
-   * a split swap (use `waitForSplitSwap`): one that calls the router's split
-   * entrypoints directly, or any transaction with several router `Swapped`
-   * events. A one-leg split sent through another contract cannot be told
-   * apart from a regular swap, and with a fee its `amountOut` is then gross.
-   * Fetches the transaction to check its calldata (one extra RPC call;
-   * `swapAndWait` skips it).
+   * logs that are not one regular swap: several router `Swapped` events (a
+   * split, or several swaps in one transaction), or a `FrontendFeeCharged`
+   * after the `Swapped` (a split with a fee; regular fee swaps emit the fee
+   * first). A one-leg split without a fee decodes correctly as a regular swap.
    */
   async waitForSwap(hash: Hash): Promise<SwapResult> {
-    return this.decodeSwap(hash, true);
-  }
-
-  private async decodeSwap(hash: Hash, checkSplitCall: boolean): Promise<SwapResult> {
     const receipt = await this.client.waitForTransaction(hash);
     if (receipt.status !== "success") {
       throw new Error(`swap transaction ${hash} reverted`);
     }
 
-    if (checkSplitCall) {
-      const tx = await this.client.publicClient.getTransaction({ hash });
-      const selector = tx.input.slice(0, 10).toLowerCase() as Hex;
-      if (tx.to && isAddressEqual(tx.to, this.address) && SPLIT_SWAP_SIGHASHES.includes(selector)) {
-        throw new Error(
-          `transaction ${hash} calls a split swap entrypoint (${selector}) on ${this.address}, decode it with waitForSplitSwap`,
-        );
-      }
-    }
-
-    const routerLogs = receipt.logs.filter((log) => isAddressEqual(log.address, this.address));
-
-    const swaps = parseEventLogs({
-      abi: propAmmRouterAbi,
-      eventName: "Swapped",
-      logs: routerLogs,
-    });
+    const events = decodeRouterEvents(this.address, receipt.logs);
+    const swaps = events.filter((event) => event.eventName === "Swapped");
+    const fees = events.filter((event) => event.eventName === "FrontendFeeCharged");
     const [swapped] = swaps;
     if (!swapped) {
       throw new Error(`transaction ${hash} emitted no Swapped event from ${this.address}`);
@@ -523,12 +562,17 @@ export class PropAmmRouter {
         `transaction ${hash} emitted ${swaps.length} Swapped events from ${this.address}: a split swap (decode it with waitForSplitSwap) or several swaps in one transaction`,
       );
     }
-
-    const [feeCharged] = parseEventLogs({
-      abi: propAmmRouterAbi,
-      eventName: "FrontendFeeCharged",
-      logs: routerLogs,
-    });
+    if (fees.length > 1) {
+      throw new Error(
+        `transaction ${hash} emitted ${fees.length} FrontendFeeCharged events from ${this.address}`,
+      );
+    }
+    const [feeCharged] = fees;
+    if (feeCharged && events.indexOf(feeCharged) > events.indexOf(swapped)) {
+      throw new Error(
+        `transaction ${hash} emitted FrontendFeeCharged after Swapped from ${this.address}: a split swap with a fee, decode it with waitForSplitSwap`,
+      );
+    }
 
     return {
       hash,
@@ -603,7 +647,11 @@ export class PropAmmRouter {
   /**
    * Wait until a split swap is mined and decode every leg from the router's
    * `Swapped` events, in execution order, plus `FrontendFeeCharged` when
-   * present. Throws if the transaction reverted or emitted no `Swapped` event.
+   * present. Expects exactly one split: throws if the transaction reverted,
+   * emitted no `Swapped` event, emitted a fee before a `Swapped` (a regular
+   * fee swap, or several swaps) or more than one fee, or if the legs disagree
+   * on sender, tokens or recipient. Several fee-less splits of the same trade
+   * in one transaction cannot be told apart from one split.
    */
   async waitForSplitSwap(hash: Hash): Promise<SplitSwapResult> {
     const receipt = await this.client.waitForTransaction(hash);
@@ -611,7 +659,7 @@ export class PropAmmRouter {
       throw new Error(`split swap transaction ${hash} reverted`);
     }
 
-    const { legs, grossOut, recipient, fee } = decodeSplit(
+    const { legs, amountIn, grossOut, recipient, fee } = decodeSplit(
       this.address,
       receipt.logs,
       `transaction ${hash}`,
@@ -619,7 +667,7 @@ export class PropAmmRouter {
     return {
       hash,
       receipt,
-      amountIn: legs.reduce((sum, leg) => sum + leg.amountIn, 0n),
+      amountIn,
       amountOut: grossOut - (fee?.amount ?? 0n),
       legs,
       recipient,
@@ -801,54 +849,91 @@ function toBlockOverrides(
 }
 
 /**
- * Decode a split swap's legs (router `Swapped` logs, in log order) and its
- * `FrontendFeeCharged`, ignoring logs from any other address. Throws when no
- * leg is found or the legs disagree on who the swap was for, since either
- * means the logs are not one split swap.
+ * The router's `Swapped` and `FrontendFeeCharged` logs among `logs`, in log
+ * order, each decoded strictly: a router log with either event's topic that
+ * does not decode throws instead of being skipped.
+ */
+function decodeRouterEvents(router: Address, logs: readonly Log[]) {
+  return logs
+    .filter(
+      (log) =>
+        isAddressEqual(log.address, router) &&
+        ROUTER_EVENT_TOPICS.includes(log.topics[0]?.toLowerCase() as Hex),
+    )
+    .map((log) =>
+      decodeEventLog({ abi: propAmmRouterAbi, data: log.data, topics: log.topics, strict: true }),
+    );
+}
+
+/**
+ * Decode one split swap from its router logs: the legs (`Swapped`, in log
+ * order) and the optional `FrontendFeeCharged`, which a split emits once,
+ * after every leg. Throws on no leg, on a fee before a leg or more than one
+ * fee, and on legs that disagree on sender, tokens or recipient.
  */
 function decodeSplit(
   router: Address,
   logs: readonly Log[],
   context: string,
-): { legs: SplitLeg[]; grossOut: bigint; recipient: Address; fee?: FeeCharged } {
-  const routerLogs = logs.filter((log) => isAddressEqual(log.address, router));
-  const swaps = parseEventLogs({ abi: propAmmRouterAbi, eventName: "Swapped", logs: routerLogs });
+): {
+  legs: SplitLeg[];
+  amountIn: bigint;
+  grossOut: bigint;
+  sender: Address;
+  recipient: Address;
+  tokenIn: Address;
+  tokenOut: Address;
+  fee?: FeeCharged;
+} {
+  const swaps = [];
+  const fees = [];
+  for (const event of decodeRouterEvents(router, logs)) {
+    if (event.eventName === "Swapped") {
+      if (fees.length > 0) {
+        throw new Error(
+          `${context} emitted FrontendFeeCharged before a Swapped event from ${router}: ` +
+            "a regular fee swap or several swaps, not one split",
+        );
+      }
+      swaps.push(event.args);
+    } else if (event.eventName === "FrontendFeeCharged") {
+      fees.push(event.args);
+    }
+  }
   const [first] = swaps;
   if (!first) {
     throw new Error(`${context} emitted no Swapped event from ${router}`);
   }
-  for (const { args } of swaps) {
+  if (fees.length > 1) {
+    throw new Error(`${context} emitted ${fees.length} FrontendFeeCharged events from ${router}`);
+  }
+  for (const args of swaps) {
     if (
-      !isAddressEqual(args.recipient, first.args.recipient) ||
-      !isAddressEqual(args.sender, first.args.sender) ||
-      !isAddressEqual(args.tokenIn, first.args.tokenIn) ||
-      !isAddressEqual(args.tokenOut, first.args.tokenOut)
+      !isAddressEqual(args.recipient, first.recipient) ||
+      !isAddressEqual(args.sender, first.sender) ||
+      !isAddressEqual(args.tokenIn, first.tokenIn) ||
+      !isAddressEqual(args.tokenOut, first.tokenOut)
     ) {
       throw new Error(`${context} emitted Swapped events from ${router} for different swaps`);
     }
   }
-
-  const fees = parseEventLogs({
-    abi: propAmmRouterAbi,
-    eventName: "FrontendFeeCharged",
-    logs: routerLogs,
-  });
-  if (fees.length > 1) {
-    throw new Error(`${context} emitted ${fees.length} FrontendFeeCharged events from ${router}`);
-  }
   const [feeCharged] = fees;
 
-  const legs = swaps.map(({ args }) => ({
+  const legs = swaps.map((args) => ({
     venue: args.marketMaker,
     amountIn: args.amountIn,
     amountOut: args.amountOut,
   }));
   return {
     legs,
+    amountIn: legs.reduce((sum, leg) => sum + leg.amountIn, 0n),
     grossOut: legs.reduce((sum, leg) => sum + leg.amountOut, 0n),
-    recipient: first.args.recipient,
+    sender: first.sender,
+    recipient: first.recipient,
+    tokenIn: first.tokenIn,
+    tokenOut: first.tokenOut,
     ...(feeCharged && {
-      fee: { recipient: feeCharged.args.feeRecipient, amount: feeCharged.args.feeAmount },
+      fee: { recipient: feeCharged.feeRecipient, amount: feeCharged.feeAmount },
     }),
   };
 }
@@ -882,10 +967,14 @@ const QUOTE_SELECTORS = {
 /** Split swap selectors (plain / frontend-fee). */
 const SPLIT_SELECTORS = { plain: "swapSplitV1", withFee: "swapSplitWithFeeV1" } as const;
 
-/** 4-byte function selectors of the split swap entrypoints, lowercased. */
-const SPLIT_SWAP_SIGHASHES: readonly Hex[] = Object.values(SPLIT_SELECTORS).map((name) =>
-  toFunctionSelector(getAbiItem({ abi: propAmmRouterAbi, name }) as AbiFunction),
-);
+/** topic0 of the router events swap decoding reads, lowercased. */
+const ROUTER_EVENT_TOPICS: readonly Hex[] = [
+  encodeEventTopics({ abi: propAmmRouterAbi, eventName: "Swapped" })[0],
+  encodeEventTopics({ abi: propAmmRouterAbi, eventName: "FrontendFeeCharged" })[0],
+];
+
+/** Basis-point denominator of the router's frontend fee. */
+const BPS_DENOMINATOR = 10_000n;
 
 /** How far past the simulated block time `quoteSplit` sets the swap deadline, in seconds. */
 const SPLIT_QUOTE_DEADLINE_SECS = 3600;
