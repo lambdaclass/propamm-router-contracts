@@ -95,7 +95,10 @@ venues = await router.get_whitelisted_venues()
 async def paused(self) -> bool
 ```
 
-Whether swaps are paused. Quote functions remain callable while paused.
+Whether swaps are paused. Quote functions remain callable while paused, except
+[`quote_split`](/python/router/quote#quote-split): it simulates the
+`whenNotPaused` split entrypoint, so it raises `RevertError` `EnforcedPause()`
+while the router is paused.
 
 **Returns** `bool`
 

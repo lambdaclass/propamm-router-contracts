@@ -181,7 +181,13 @@ async def swap_split_and_wait(
 ```
 
 ```python
-from propamm import FrontendFee, SplitQuoteOptions, SplitSwapOptions, SwapParams
+from propamm import (
+    FrontendFee,
+    SplitQuoteOptions,
+    SplitSwapOptions,
+    SwapParams,
+    TransactionRevertedError,
+)
 from propamm.common.helpers import apply_slippage, deadline_in
 from propamm.common.tokens import USDC, WETH
 from config import account, client, router
@@ -193,8 +199,11 @@ quote = await router.quote_split(
     USDC, WETH, amount_in, SplitQuoteOptions(account=account.address, frontend_fee=fee)
 )
 
-# The split pulls USDC when it executes, so wait for the approval to land first.
-await client.wait_for_transaction(await router.approve(USDC, amount_in))
+# The split pulls USDC when it executes, so wait for the approval to succeed first.
+approval = await router.approve(USDC, amount_in)
+receipt = await client.wait_for_transaction(approval)
+if receipt["status"] != 1:
+    raise TransactionRevertedError(approval, receipt)
 result = await router.swap_split_and_wait(
     SwapParams(
         token_in=USDC,

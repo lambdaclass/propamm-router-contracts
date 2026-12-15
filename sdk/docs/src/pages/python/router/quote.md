@@ -143,8 +143,9 @@ for leg in quote.legs:
 
 **Returns** [`SplitQuote`](/python/types#splitquote). `amount_out` is the swap's
 return value: what the recipient receives, net of the fee when
-`opts.frontend_fee` is set. For a fee split whose output token takes a cut on
-transfer, that is less than the legs' output minus the fee. `legs` are the
+`opts.frontend_fee` is set. For a fee split with an ERC-20 output it is the
+recipient's measured balance change, so an output token that takes a cut on
+transfer returns less than the legs' output minus the fee. `legs` are the
 router's `Swapped` events from the simulated swap, in order, with gross
 amounts. `gas_used` is the simulated swap's gas. `block_number` is the
 simulated block's number as the node reports it, when overrides set one.
@@ -175,17 +176,28 @@ approval that returns no data, as USDT's does, is accepted. An RPC that does
 not implement `eth_simulateV1` raises a `ClientError` saying so; ethrex is one
 such node.
 
-The result is also checked against the request, and any mismatch raises a
-`ClientError`:
+The result is also checked against the request. Any mismatch, including router
+events that decode as more than one swap or that are malformed, raises a
+`ClientError` (never an `InvalidInputError`, which only flags bad arguments):
 
 - every leg's sender and recipient are `account`, and its tokens are
   `token_in` / `token_out`;
 - the legs' inputs add up to `amount_in`;
-- a `FrontendFeeCharged` is present exactly when `opts.frontend_fee` is set,
-  paid to its recipient. The router floors the fee and skips the event when it
-  rounds to zero, so a dust-sized output may carry none;
-- the return value is at most the legs' output minus the fee;
-- with overrides, the node simulated the requested block number.
+- the fee is `floor(gross * bps / 10000)`, where `gross` is the legs' summed
+  output and `bps` is `opts.frontend_fee.bps`. Its `FrontendFeeCharged` must
+  carry exactly that amount, paid in `token_out` by `account` to the fee
+  recipient. The router skips the event when the fee rounds to zero, so a
+  dust-sized output carries none, and none is accepted only then;
+- the return value is exactly `gross` for `swapSplitV1`, and exactly
+  `gross - fee` for `swapSplitWithFeeV1` with an `ETH_SENTINEL` output. For
+  an ERC-20 output with a fee it is at most `gross - fee`;
+- with overrides, the node simulated the requested block number and
+  timestamp.
+
+**Trust boundary.** These checks catch a simulation of a different trade or
+block, not a dishonest node: the SDK trusts its RPC node's `eth_simulateV1`
+output, and a node that returns contradictory fields (say, a successful status
+alongside an error) is out of scope. Quote against a node you trust.
 
 **A quote is one block's plan.** The router re-plans the split when the swap
 executes, so the executed legs can differ from the quoted ones.

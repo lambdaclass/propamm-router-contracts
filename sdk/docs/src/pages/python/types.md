@@ -223,8 +223,9 @@ class SplitQuote:
 ```
 
 - `amount_out` — the simulated swap's return value: what the recipient would
-  receive, net of the fee when one is set (at most the legs' output minus the
-  fee).
+  receive, net of the fee when one is set. It equals the legs' output minus
+  the fee, except for an ERC-20 output with a fee, where it is the recipient's
+  measured balance change (at most that).
 - `legs` — the [`SplitLeg`](#splitleg)s the simulation executed, in order. The
   executed swap re-plans, so its legs can differ.
 - `gas_used` — gas used by the simulated swap call.

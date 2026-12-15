@@ -20,8 +20,9 @@ All notable changes to the Python SDK (`propamm`) are documented here.
   takes a cut on transfer, the recipient receives less than `amount_out`.
   It raises unless the router's events are one split: the legs must agree on
   sender, tokens and recipient, and at most one `FrontendFeeCharged` may
-  follow them. Several fee-less splits in one transaction cannot be told
-  apart from one split.
+  follow them. It expects a transaction that executed exactly one split:
+  several router swaps by the same sender for the same pair and recipient in
+  one transaction cannot be separated and are reported as one.
 - `quote_split(token_in, token_out, amount_in, opts=None)` quotes a split by
   simulating it with `eth_simulateV1`. It approves the router (ERC-20 input),
   then swaps from `SplitQuoteOptions.account`, which defaults to the signer and
@@ -31,13 +32,19 @@ All notable changes to the Python SDK (`propamm`) are documented here.
   `amount_out` is the swap's return value.
   - Reverts surface as the router's named `RevertError`. A failing or `false`
     approval raises a `RevertError` naming the step.
-  - The result must be the requested trade (sender, tokens, recipient, total
-    input, fee, simulated block), and the return value at most the legs'
-    output minus the fee; otherwise it raises a `ClientError`.
+  - The result must be the requested trade: sender, tokens, recipient, total
+    input, and the simulated block's number and timestamp. A fee event must
+    carry exactly `floor(gross * bps / 10000)` of `token_out`, paid by the
+    account to the fee recipient, and is absent only when that rounds to zero.
+    The return value must equal the legs' output (minus the fee for an
+    `ETH_SENTINEL` output), or be at most that for an ERC-20 output with a
+    fee. Any mismatch, including router events that are not one split,
+    raises a `ClientError`.
   - An RPC without `eth_simulateV1` raises a `ClientError` that says so.
 - `ContractClient.simulate(calls, *, sender, ...)`, which runs one
-  `eth_simulateV1` block and returns a `SimulatedBlock` (its `number` and a
-  `SimulatedCall` per call).
+  `eth_simulateV1` block and returns a `SimulatedBlock` (its `number`,
+  `timestamp` and a `SimulatedCall` per call). It raises a `ClientError` when
+  the node reports a block number or timestamp other than the overridden one.
 - `is_split_available()` and `max_split_venues()` views.
 - `gas_limit_for_split(opts=None)`, plus `swapSplitV1` (7,400,000) and
   `swapSplitWithFeeV1` (7,500,000) in `GAS_LIMIT_BY_FUNCTION`. They cover
@@ -54,8 +61,13 @@ All notable changes to the Python SDK (`propamm`) are documented here.
   follows its `Swapped`. That second case is a one-leg split with a fee; a
   regular fee swap charges its fee first. Previously it reported the first
   leg as the whole swap, and a one-leg fee split's gross amount as
-  `amount_out`. A one-leg split without a fee still decodes, correctly, as a
-  regular swap.
+  `amount_out`. A one-leg split without a fee, or with one that rounds to
+  zero, still decodes as a regular swap.
+- **Router events decode strictly** in `wait_for_swap`, `wait_for_split_swap`
+  and `quote_split`. A router `Swapped` or `FrontendFeeCharged` log whose
+  topic count or data is not exactly the event's ABI encoding (for example a
+  trailing data word or an extra topic) raises a `ClientError`. `wait_for_swap`
+  used to skip such a log silently.
 
 ## [1.12.1] - 2026-12-02
 

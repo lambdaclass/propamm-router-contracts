@@ -87,6 +87,8 @@ class SimulatedBlock:
 
     #: The simulated block's number.
     number: int
+    #: The simulated block's timestamp, in seconds.
+    timestamp: int
     #: One result per call sent, in order.
     calls: list[SimulatedCall]
 
@@ -184,7 +186,8 @@ class ContractClient:
         has imported that block. A node that lacks the parent block errors.
 
         Raises :class:`ClientError` when the node does not implement
-        ``eth_simulateV1`` or rejects the request. A reverted call is not an
+        ``eth_simulateV1``, rejects the request, or reports a block number or
+        timestamp other than the overridden one. A reverted call is not an
         exception here: it comes back with ``success=False`` and ``revert`` set.
         """
         simulated: list[dict[str, Any]] = []
@@ -220,17 +223,29 @@ class ContractClient:
         result = response.get("result")
         if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
             raise ClientError("eth_simulateV1 did not return exactly one simulated block")
-        try:
-            number = int(result[0]["number"], 16)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ClientError("eth_simulateV1 returned a block without a valid number") from exc
+        header = {}
+        for field in ("number", "timestamp"):
+            try:
+                header[field] = int(result[0][field], 16)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ClientError(
+                    f"eth_simulateV1 returned a block without a valid {field}"
+                ) from exc
+        for field, wanted in (("number", block_number), ("timestamp", block_timestamp)):
+            if wanted is not None and header[field] != wanted:
+                raise ClientError(
+                    f"eth_simulateV1 simulated block {field} {header[field]}, "
+                    f"not the requested {wanted}"
+                )
         results = result[0].get("calls")
         if not isinstance(results, list) or len(results) != len(simulated):
             got = len(results) if isinstance(results, list) else "no"
             raise ClientError(
                 f"eth_simulateV1 returned {got} call results for {len(simulated)} calls"
             )
-        return SimulatedBlock(number, [_parse_simulated_call(raw) for raw in results])
+        return SimulatedBlock(
+            header["number"], header["timestamp"], [_parse_simulated_call(raw) for raw in results]
+        )
 
     async def send(
         self,

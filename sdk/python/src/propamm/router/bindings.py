@@ -417,7 +417,10 @@ class PropAmmRouter:
             )
         (amount_out,) = abi_decode(["uint256"], result.return_data)
 
-        legs, shared, fee = self._split_outcome(result.logs)
+        try:
+            legs, shared, fee_event = self._split_outcome(result.logs)
+        except InvalidInputError as exc:
+            raise ClientError(f"simulated {swap.fn_name} is not one split: {exc}") from exc
         if shared is None:
             raise ClientError(f"simulated {swap.fn_name} emitted no router Swapped event")
         simulated = (shared["sender"], shared["tokenIn"], shared["tokenOut"], shared["recipient"])
@@ -430,30 +433,38 @@ class PropAmmRouter:
         legs_in = sum(leg.amount_in for leg in legs)
         if legs_in != amount_in:
             raise ClientError(f"simulated split legs sell {legs_in}, but {amount_in} was requested")
-        wanted_fee = opts.frontend_fee
         gross = sum(leg.amount_out for leg in legs)
-        if fee is not None:
-            fee_matches = wanted_fee is not None and _eq(fee.recipient, wanted_fee.recipient)
-        elif wanted_fee is not None:
-            # The router floors the fee and emits FrontendFeeCharged only when it is non-zero.
-            fee_matches = gross * wanted_fee.bps < 10_000
-        else:
-            fee_matches = True
-        if not fee_matches:
-            raise ClientError(
-                f"simulated split charged fee {fee}, but the request's fee is {wanted_fee}"
+        wanted_fee = opts.frontend_fee
+        due = gross * wanted_fee.bps // 10_000 if wanted_fee else 0
+        # The router emits FrontendFeeCharged only when the floored fee is non-zero.
+        expected_fee = (
+            (wanted_fee.recipient.lower(), token_out.lower(), account.lower(), due) if due else None
+        )
+        charged = (
+            (
+                fee_event["feeRecipient"].lower(),
+                fee_event["tokenOut"].lower(),
+                fee_event["payer"].lower(),
+                fee_event["feeAmount"],
             )
-        net = gross - (fee.amount if fee else 0)
-        if amount_out > net:
+            if fee_event is not None
+            else None
+        )
+        if charged != expected_fee:
             raise ClientError(
-                f"simulated {swap.fn_name} returned {amount_out}, more than its legs net ({net})"
+                "simulated split's FrontendFeeCharged (recipient, token, payer, amount) is "
+                f"{charged}, expected {expected_fee} for fee {wanted_fee} on {gross}"
+            )
+        net = gross - due
+        # Only an ERC-20 output with a fee returns the recipient's measured balance change.
+        exact = wanted_fee is None or _eq(token_out, ETH_SENTINEL)
+        if amount_out > net or (exact and amount_out != net):
+            relation = "more than" if amount_out > net else "less than"
+            raise ClientError(
+                f"simulated {swap.fn_name} returned {amount_out}, {relation} its legs net ({net})"
             )
 
         requested_block = overrides.get("block_number") if overrides else None
-        if requested_block is not None and block.number != requested_block:
-            raise ClientError(
-                f"eth_simulateV1 simulated block {block.number}, not the requested {requested_block}"
-            )
         return SplitQuote(
             amount_out=amount_out,
             legs=legs,
@@ -536,7 +547,7 @@ class PropAmmRouter:
             amount_out=args["amountOut"],
             executed_venue=to_checksum_address(args["marketMaker"]),
             recipient=to_checksum_address(args["recipient"]),
-            fee=_fee_charged(events),
+            fee=_fee_charged(_fee_event(events)),
         )
 
     async def swap_split(self, params: SwapParams, opts: SplitSwapOptions | None = None) -> str:
@@ -572,17 +583,18 @@ class PropAmmRouter:
         Expects exactly one split. Raises if the transaction reverted, emitted
         no ``Swapped`` event, or its router events are not one split (legs that
         disagree on sender, tokens or recipient, a fee charged before a
-        ``Swapped``, or several fees). Several fee-less splits in one
-        transaction (e.g. batched by a wallet contract) cannot be told apart
-        from one split.
+        ``Swapped``, or several fees). Several router swaps by the same sender
+        for the same pair and recipient in one transaction (e.g. batched by a
+        wallet contract) cannot be separated and are reported as one split.
         """
         receipt = await self.client.wait_for_transaction(tx_hash)
         if receipt["status"] != 1:
             raise TransactionRevertedError(tx_hash, receipt)
 
-        legs, swap, fee = self._split_outcome(receipt["logs"])
+        legs, swap, fee_event = self._split_outcome(receipt["logs"])
         if swap is None:
             raise MissingEventError(tx_hash, "Swapped")
+        fee = _fee_charged(fee_event)
         return SplitSwapResult(
             hash=tx_hash,
             receipt=receipt,
@@ -703,12 +715,13 @@ class PropAmmRouter:
 
     def _split_outcome(
         self, logs: list
-    ) -> tuple[list[SplitLeg], dict[str, Any] | None, FeeCharged | None]:
-        """A split swap's legs, the args its legs share, and its fee.
+    ) -> tuple[list[SplitLeg], dict[str, Any] | None, dict[str, Any] | None]:
+        """A split swap's legs, the args its legs share, and its fee event's args.
 
         The shared args are one leg's ``Swapped`` args (every leg agrees on
         sender, tokens and recipient), or ``None`` when there is no router
-        ``Swapped`` event; the caller decides how to fail.
+        ``Swapped`` event; the caller decides how to fail. The fee is the
+        ``FrontendFeeCharged`` args, or ``None`` when no fee was charged.
         """
         events = self._swap_events(logs)
         names = [name for name, _ in events]
@@ -738,7 +751,7 @@ class PropAmmRouter:
             )
             for args in swapped
         ]
-        return legs, (swapped[0] if swapped else None), _fee_charged(events)
+        return legs, (swapped[0] if swapped else None), _fee_event(events)
 
     async def _resolve_snapshot(self, opts: QuoteOptions) -> OverridesSnapshot | None:
         """Resolve a quote's override options down to a single snapshot.
@@ -840,18 +853,22 @@ def _require_approved(step: str, call: SimulatedCall) -> None:
         raise RevertError(f"simulated {step} returned 0x{data.hex()}, not true")
 
 
-def _fee_charged(events: list[tuple[str, dict[str, Any]]]) -> FeeCharged | None:
-    """The router's ``FrontendFeeCharged`` among ``events``; more than one raises."""
+def _fee_event(events: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
+    """The args of the router's ``FrontendFeeCharged`` among ``events``; more than one raises."""
     fees = [args for name, args in events if name == "FrontendFeeCharged"]
     if len(fees) > 1:
         raise InvalidInputError(
             f"expected at most one router FrontendFeeCharged event, got {len(fees)}: "
             "the transaction holds more than one swap"
         )
-    if not fees:
+    return fees[0] if fees else None
+
+
+def _fee_charged(fee_event: dict[str, Any] | None) -> FeeCharged | None:
+    if fee_event is None:
         return None
     return FeeCharged(
-        recipient=to_checksum_address(fees[0]["feeRecipient"]), amount=fees[0]["feeAmount"]
+        recipient=to_checksum_address(fee_event["feeRecipient"]), amount=fee_event["feeAmount"]
     )
 
 

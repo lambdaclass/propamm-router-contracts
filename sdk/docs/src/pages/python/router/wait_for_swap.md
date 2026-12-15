@@ -32,8 +32,11 @@ swap was called (directly or through another contract):
   regular fee swap charges its fee before emitting `Swapped` with the net
   amount, while a split emits gross `Swapped` legs and charges the fee last.
 
-A one-leg split without a fee decodes correctly as a regular swap: its
-`Swapped` amount is what the recipient received.
+A one-leg split without a fee decodes as a regular swap, and so does one sent
+with a fee that rounds to zero, since the router then emits no
+`FrontendFeeCharged`. Its `amount_out` is the leg's output as it reached the
+router: with an output token that takes a cut on transfer, that can exceed what
+the recipient got.
 
 ## Parameters
 
@@ -70,6 +73,7 @@ that disagree on sender, tokens or recipient, a `FrontendFeeCharged` before a
 `Swapped` (a regular fee swap, or several swaps), or more than one
 `FrontendFeeCharged`.
 
-`wait_for_split_swap` expects exactly one split. Several fee-less splits in
-one transaction (for example, batched by a wallet contract) cannot be told
-apart from one split, and decode as a single split with all their legs.
+`wait_for_split_swap` expects a transaction that executed exactly one split.
+Several router swaps by the same sender for the same pair and recipient in one
+transaction (for example, batched by a wallet contract) cannot be separated
+and are reported as one split with all their legs.

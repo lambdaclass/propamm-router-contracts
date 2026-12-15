@@ -20,6 +20,7 @@ from importlib.resources import files
 from typing import Any
 
 from eth_abi import decode as abi_decode
+from eth_abi import encode as abi_encode
 from web3.utils import (
     event_abi_to_log_topic,
     filter_abi_by_type,
@@ -77,9 +78,11 @@ def decode_event(name: str, topics: list[bytes], data: bytes) -> dict[str, Any] 
     """Decode one log as the router event ``name``: its arguments by name.
 
     ``None`` when the log is a different event (its topic0 doesn't match).
-    Raises ``ValueError`` when the topic0 matches but the topic count doesn't,
-    and ``eth_abi``'s ``DecodingError`` on malformed data. Addresses decode as
-    lowercase hex strings.
+    Otherwise the log must be exactly the ABI encoding of the event: a wrong
+    topic count, or data that doesn't re-encode to the same bytes (such as a
+    trailing word), raises ``ValueError``; data or topics that don't decode at
+    all (short, or with dirty padding) raise ``eth_abi``'s ``DecodingError``.
+    Addresses decode as lowercase hex strings.
     """
     topic0, entry = _event_entry(name)
     if not topics or bytes(topics[0]) != topic0:
@@ -92,7 +95,14 @@ def decode_event(name: str, topics: list[bytes], data: bytes) -> dict[str, Any] 
         arg["name"]: abi_decode([arg["type"]], bytes(topic))[0]
         for arg, topic in zip(indexed, topics[1:])
     }
-    values = abi_decode([arg["type"] for arg in unindexed], bytes(data))
+    types = [arg["type"] for arg in unindexed]
+    values = abi_decode(types, bytes(data))
+    expected = abi_encode(types, values)
+    if expected != bytes(data):
+        raise ValueError(
+            f"{name} log data is {len(data)} bytes, not the {len(expected)}-byte encoding "
+            "of its arguments"
+        )
     args.update(zip((arg["name"] for arg in unindexed), values))
     return args
 

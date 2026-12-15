@@ -10,11 +10,14 @@ async def approve(self, token: str, amount: int) -> str
 ## Usage
 
 ```python
+from propamm import TransactionRevertedError
 from propamm.common.helpers import parse_units
 from propamm.common.tokens import USDC
 
 tx_hash = await router.approve(USDC, parse_units("100", 6))
-await client.wait_for_transaction(tx_hash)
+receipt = await client.wait_for_transaction(tx_hash)
+if receipt["status"] != 1:  # a reverted approval leaves the allowance unchanged
+    raise TransactionRevertedError(tx_hash, receipt)
 ```
 
 ## Returns
