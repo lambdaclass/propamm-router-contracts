@@ -237,10 +237,6 @@ fn split_totals_fail_when_the_fee_exceeds_the_gross_output() {
     ));
 }
 
-//----------------------------//
-// wait_for_swap / split waits //
-//----------------------------//
-
 #[tokio::test]
 async fn wait_for_split_swap_decodes_every_leg_and_the_fee() {
     let node = receipt_node(true, fixtures()["with_fee"]["call"]["logs"].clone());
@@ -336,10 +332,6 @@ async fn wait_for_swap_still_decodes_a_single_swapped_log() {
     assert_eq!(result.amount_in, U256::from(PAMM_LEG_IN));
     assert_eq!(result.amount_out, U256::from(PAMM_LEG_OUT));
 }
-
-//-------------//
-// swap_split  //
-//-------------//
 
 fn word(calldata: &[u8], index: usize) -> U256 {
     U256::from_big_endian(&calldata[4 + 32 * index..4 + 32 * (index + 1)])
@@ -523,10 +515,6 @@ async fn swap_split_rejects_an_invalid_fee_before_sending() {
     assert!(matches!(error, Error::InvalidInput(_)), "got: {error:?}");
     assert!(node.params_of("eth_sendRawTransaction").is_empty());
 }
-
-//-------------//
-// quote_split //
-//-------------//
 
 /// A successful `approve` result: `true`, distinguishable from a swap's.
 fn approve_result() -> Value {
@@ -906,10 +894,6 @@ async fn quote_split_rejects_an_invalid_fee_before_simulating() {
     assert!(matches!(error, Error::InvalidInput(_)), "got: {error:?}");
     assert!(node.params_of("eth_simulateV1").is_empty());
 }
-
-//------------------------------------//
-// Amendments: fail-closed split checks //
-//------------------------------------//
 
 #[test]
 fn decoding_fails_on_a_swapped_log_without_its_indexed_topics() {
