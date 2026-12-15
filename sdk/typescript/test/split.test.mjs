@@ -476,6 +476,13 @@ describe("quoteSplit: approvals (A8)", () => {
       quote(f, { approvals: [{ ...APPROVED, returnData: "0x01" }, APPROVED] }).promise,
       /approve\(router, 0\) on .* returned 0x01 instead of true/,
     ));
+  test("approve returning an odd-length word", () =>
+    assert.rejects(
+      quote(f, {
+        approvals: [{ ...APPROVED, returnData: "0x" + "0".repeat(62) + "1" }, APPROVED],
+      }).promise,
+      /approve\(router, 0\) on .* returned 0x0+1 instead of true/,
+    ));
   test("approve returning nothing (USDT) is accepted", async () => {
     const empty = { ...APPROVED, returnData: "0x" };
     const result = await quote(f, { approvals: [empty, empty] }).promise;
