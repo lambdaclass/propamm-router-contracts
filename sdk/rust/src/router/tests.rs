@@ -1497,6 +1497,42 @@ async fn quote_split_checks_the_fee_event_token_payer_and_amount() {
 }
 
 #[tokio::test]
+async fn quote_split_rejects_a_zero_fee_event() {
+    let mut swap = with_fee_event(|log| log["data"] = json!(format!("{:#066x}", 0)));
+    let router = format!("{:#x}", router_address());
+    let swapped = format!("{:#x}", abi::event_topic(abi::SWAPPED_EVENT));
+    for log in swap["logs"].as_array_mut().unwrap() {
+        if log["address"].as_str().unwrap().to_lowercase() == router
+            && log["topics"][0] == swapped.as_str()
+        {
+            let data = log["data"].as_str().unwrap().to_string();
+            log["data"] = json!(format!("{}{:064x}{}", &data[..66], 50, &data[130..]));
+        }
+    }
+    swap["returnData"] = json!(format!("{:#066x}", 100));
+    let node = erc20_quote_node(swap);
+    let error = router_on(&node)
+        .quote_split_with(
+            USDC,
+            WETH,
+            fixture_amount_in("with_fee"),
+            &SplitQuoteOptions {
+                frontend_fee: Some(FrontendFee {
+                    bps: 99,
+                    recipient: parse_address(DEAD).unwrap(),
+                }),
+                ..quote_opts(sender())
+            },
+        )
+        .await
+        .unwrap_err();
+    match error {
+        Error::Abi(message) => assert!(message.contains("zero frontend fee"), "{message}"),
+        other => panic!("expected an Abi error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn quote_split_without_a_fee_requires_the_return_value_to_equal_the_legs() {
     for delta in [-1i64, 1] {
         let mut swap = fixtures()["plain"]["call"].clone();

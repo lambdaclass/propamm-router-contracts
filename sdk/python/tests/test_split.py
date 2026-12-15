@@ -604,6 +604,34 @@ async def test_quote_split_rejects_a_fee_event_of_another_fee(tamper, fee):
         )
 
 
+async def test_quote_split_accepts_a_bare_hex_fee_recipient():
+    router, _ = _router(_erc20_response(WITH_FEE))
+    bare = FEE_RECIPIENT.lower().removeprefix("0x")
+
+    quote = await router.quote_split(
+        USDC,
+        WETH,
+        AMOUNT_IN,
+        SplitQuoteOptions(account=SENDER, frontend_fee=FrontendFee(bps=10, recipient=bare)),
+    )
+
+    assert quote.amount_out == WITH_FEE_AMOUNT_OUT
+
+
+async def test_wait_for_split_swap_rejects_a_fee_above_the_gross():
+    logs = list(WITH_FEE["call"]["logs"])
+    fee_index = next(
+        i
+        for i, log in enumerate(logs)
+        if log["address"].lower() == ROUTER.lower() and log["topics"][0] != SWAPPED_TOPIC
+    )
+    logs[fee_index] = _with_word(logs[fee_index], 0, "ff" * 32)
+    router = _waiting_router(_receipt(logs))
+
+    with pytest.raises(ClientError, match="charged a fee"):
+        await router.wait_for_split_swap("0xabc")
+
+
 OTHER_ACCOUNT = to_checksum_address("0x" + "be" * 20)
 OTHER_FEE = FrontendFee(bps=10, recipient=OTHER_ACCOUNT)
 

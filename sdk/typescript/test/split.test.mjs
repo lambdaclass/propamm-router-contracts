@@ -229,6 +229,10 @@ describe("quoteSplit: payload and decoding", () => {
       assert.equal(swap.args[3], 0n);
       assert.equal(swap.args[4].toLowerCase(), SENDER);
       assert.equal(swap.args[5], SNAP_TIME + 3600n);
+      const sent = block.calls[2].data;
+      const deadline = 10 + 5 * 64;
+      assert.equal(sent.slice(0, deadline), f.calldata.slice(0, deadline));
+      assert.equal(sent.slice(deadline + 64), f.calldata.slice(deadline + 64));
 
       const exp = expected(f.call.logs);
       assert.equal(exp.legs.length, 2);
@@ -391,6 +395,13 @@ describe("quoteSplit: return value against the events (A4, B2)", () => {
       }).promise,
       /returned \d+, but its Swapped\/FrontendFeeCharged events add up to/,
     ));
+  test("a return value with a trailing word is rejected", () =>
+    assert.rejects(
+      quote(plain, {
+        swap: callOf(plain, { returnData: plain.call.returnData + "00".repeat(32) }),
+      }).promise,
+      /not one uint256/,
+    ));
   test("plain: return below the legs is rejected", () =>
     assert.rejects(
       quote(plain, {
@@ -489,6 +500,11 @@ describe("event order and count (A5, A6)", () => {
       assert.equal(result.recipient.toLowerCase(), SENDER);
       assert.deepEqual(result.fee, exp.fee);
     }
+  });
+  test("waitForSplitSwap rejects a fee above the legs' output", async () => {
+    const logs = rewriteFee(fee, (a) => ({ ...a, feeAmount: 2n ** 255n }));
+    const { router, hash } = receiptRouter(logs);
+    await assert.rejects(router.waitForSplitSwap(hash), /charged a fee of \d+ on \d+/);
   });
   test("waitForSwap rejects two Swapped", async () => {
     const { router, hash } = receiptRouter(plain);
@@ -601,6 +617,12 @@ describe("strict event decoding (A9, B4)", () => {
       isFee,
       missingTopic,
       feeCharged("3 topics and 32 data bytes"),
+    ],
+    [
+      "FrontendFeeCharged with odd-length data",
+      isFee,
+      (log) => ({ ...log, data: log.data.slice(0, -1) }),
+      feeCharged("4 topics and 31.5 data bytes"),
     ],
   ];
   for (const [label, pick, mangle, rejection] of cases) {

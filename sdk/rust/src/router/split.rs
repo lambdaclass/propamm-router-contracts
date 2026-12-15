@@ -467,6 +467,9 @@ pub(super) fn split_quote_from_simulation(
         // The router floors the fee and emits FrontendFeeCharged only when it is non-zero.
         (Some(_), None) if fee_amount.is_zero() => {}
         (Some(_), None) => return Err(mismatch("charged no frontend fee".into())),
+        (Some(_), Some(fee)) if fee.amount.is_zero() => {
+            return Err(mismatch("emitted a zero frontend fee".into()));
+        }
         (Some(wanted), Some(fee)) => {
             for (field, wanted, actual) in [
                 ("recipient", wanted.recipient, fee.recipient),

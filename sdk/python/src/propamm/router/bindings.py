@@ -19,7 +19,7 @@ from eth_utils import to_checksum_address
 from web3.constants import ADDRESS_ZERO
 
 from ..client import GAS_LIMIT_BY_FUNCTION, ContractClient, SimulatedCall
-from ..common.helpers import parse_address
+from ..common.helpers import BPS_DENOMINATOR, parse_address
 from ..common.tokens import ETH_SENTINEL
 from ..error import (
     ClientError,
@@ -435,10 +435,12 @@ class PropAmmRouter:
             raise ClientError(f"simulated split legs sell {legs_in}, but {amount_in} was requested")
         gross = sum(leg.amount_out for leg in legs)
         wanted_fee = opts.frontend_fee
-        due = gross * wanted_fee.bps // 10_000 if wanted_fee else 0
+        due = gross * wanted_fee.bps // BPS_DENOMINATOR if wanted_fee else 0
         # The router emits FrontendFeeCharged only when the floored fee is non-zero.
         expected_fee = (
-            (wanted_fee.recipient.lower(), token_out.lower(), account.lower(), due) if due else None
+            (parse_address(wanted_fee.recipient).lower(), token_out.lower(), account.lower(), due)
+            if due
+            else None
         )
         charged = (
             (
@@ -595,11 +597,14 @@ class PropAmmRouter:
         if swap is None:
             raise MissingEventError(tx_hash, "Swapped")
         fee = _fee_charged(fee_event)
+        gross = sum(leg.amount_out for leg in legs)
+        if fee is not None and fee.amount > gross:
+            raise ClientError(f"transaction {tx_hash} charged a fee of {fee.amount} on {gross}")
         return SplitSwapResult(
             hash=tx_hash,
             receipt=receipt,
             amount_in=sum(leg.amount_in for leg in legs),
-            amount_out=sum(leg.amount_out for leg in legs) - (fee.amount if fee else 0),
+            amount_out=gross - (fee.amount if fee else 0),
             legs=legs,
             recipient=to_checksum_address(swap["recipient"]),
             fee=fee,

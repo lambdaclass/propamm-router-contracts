@@ -16,7 +16,6 @@ import {
   getAbiItem,
   hexToBigInt,
   isAddressEqual,
-  size,
   zeroAddress,
   type AbiEvent,
   type Address,
@@ -27,6 +26,7 @@ import {
   type TransactionReceipt,
 } from "viem";
 import { propAmmRouterAbi } from "./abi.js";
+import { BPS_DENOMINATOR } from "../common/helpers.js";
 import { ETH_SENTINEL } from "../common/tokens.js";
 import { deadlineIn } from "../common/helpers.js";
 import {
@@ -431,7 +431,7 @@ export class PropAmmRouter {
         throw new Error(`simulated ${step} on ${tokenIn} failed: ${reason}`, { cause: error });
       }
       // Tokens such as USDT return nothing; any other answer must be `true`.
-      if (data !== "0x" && (size(data) !== 32 || hexToBigInt(data) !== 1n)) {
+      if (data !== "0x" && (data.length !== 66 || hexToBigInt(data) !== 1n)) {
         throw new Error(`simulated ${step} on ${tokenIn} returned ${data} instead of true`);
       }
     });
@@ -440,8 +440,8 @@ export class PropAmmRouter {
     if (result.status !== "success") {
       throw result.error ?? new Error(`simulated ${functionName} failed without revert data`);
     }
-    if (typeof result.result !== "bigint") {
-      throw new Error(`simulated ${functionName} returned no amountOut`);
+    if (typeof result.result !== "bigint" || result.data.length !== 66) {
+      throw new Error(`simulated ${functionName} returned ${result.data}, not one uint256`);
     }
     if (!result.logs) {
       throw new Error(`eth_simulateV1 returned no logs for the ${functionName} call`);
@@ -698,6 +698,11 @@ export class PropAmmRouter {
       receipt.logs,
       `transaction ${receipt.transactionHash}`,
     );
+    if (feeEvent && feeEvent.amount > grossOut) {
+      throw new Error(
+        `transaction ${receipt.transactionHash} charged a fee of ${feeEvent.amount} on ${grossOut}`,
+      );
+    }
     return {
       hash: receipt.transactionHash,
       receipt,
@@ -894,9 +899,9 @@ function decodeRouterEvents(router: Address, logs: readonly Log[]) {
     if (!isAddressEqual(log.address, router)) continue;
     const shape = ROUTER_EVENT_SHAPES.find(({ topic0 }) => topic0 === log.topics[0]?.toLowerCase());
     if (!shape) continue;
-    if (log.topics.length !== shape.topics || size(log.data) !== shape.dataBytes) {
+    if (log.topics.length !== shape.topics || log.data.length !== 2 + 2 * shape.dataBytes) {
       throw new Error(
-        `router ${shape.name} log has ${log.topics.length} topics and ${size(log.data)} data ` +
+        `router ${shape.name} log has ${log.topics.length} topics and ${(log.data.length - 2) / 2} data ` +
           `bytes, expected ${shape.topics} and ${shape.dataBytes}`,
       );
     }
@@ -1026,9 +1031,6 @@ const ROUTER_EVENT_SHAPES = (["Swapped", "FrontendFeeCharged"] as const).map((na
     dataBytes: (inputs.length - indexed) * 32,
   };
 });
-
-/** Basis-point denominator of the router's frontend fee. */
-const BPS_DENOMINATOR = 10_000n;
 
 /** How far past the simulated block time `quoteSplit` sets the swap deadline, in seconds. */
 const SPLIT_QUOTE_DEADLINE_SECS = 3600;

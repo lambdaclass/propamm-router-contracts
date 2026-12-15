@@ -26,6 +26,7 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
   event (recipient, token, payer, amount), the return value against the
   events, and the simulated block number and timestamp.
 - `isSplitAvailable()` and `maxSplitVenues()` views, and `gasLimitForSplit`.
+- `BPS_DENOMINATOR` (10,000) exported from `propamm/common/helpers`.
 - `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` in
   `GAS_LIMIT_BY_FUNCTION`. They cover USDC↔WETH splits up to about $1M;
   larger orders need an explicit `gasLimit`, and a split needing more than the
