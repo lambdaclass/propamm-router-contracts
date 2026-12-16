@@ -119,6 +119,11 @@ Quote a [split swap](/python/router/swap#split-swaps). The router has no
 on-chain split quote, so `quote_split` **simulates the swap itself** with
 `eth_simulateV1`, from `opts.account`, in one simulated block.
 
+::: info
+We're working on a better solution: an on-chain split quote function in the
+router. Until it ships, `quote_split` simulates the swap as described here.
+:::
+
 ```python
 async def quote_split(
     self,

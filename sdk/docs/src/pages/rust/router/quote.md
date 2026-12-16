@@ -99,6 +99,11 @@ same state and block overrides as `quote`. The simulated block runs
 input (`ETH_SENTINEL`) skips the approvals and attaches `amount_in` as
 `value`.
 
+::: info
+We're working on a better solution: an on-chain split quote function in the
+router. Until it ships, `quote_split` simulates the swap as described here.
+:::
+
 ```rust
 pub async fn quote_split(&self, token_in: Address, token_out: Address, amount_in: U256) -> Result<SplitQuote>
 pub async fn quote_split_with(&self, token_in: Address, token_out: Address, amount_in: U256, opts: &SplitQuoteOptions) -> Result<SplitQuote>
