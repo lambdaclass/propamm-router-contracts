@@ -117,7 +117,7 @@ const hash = await router.swap(params, {
 default described below.
 
 ```ts
-const hash = await router.swap(params, { gasLimit: 800_000n });
+const hash = await router.swap(params, { gasLimit: 5_000_000n });
 ```
 
 ## Gas limits
@@ -125,9 +125,20 @@ const hash = await router.swap(params, { gasLimit: 800_000n });
 Swaps attach a **hardcoded per-function gas limit** and skip node gas
 estimation. Estimation runs against the current state, but the swap can take a
 heavier branch when it executes, so an estimate can under-shoot and the
-transaction runs out of gas. The hardcoded limits sit above the worst observed
-branch (plus headroom), and are tiered by how much quoting each entrypoint does
-on-chain (a single named venue is cheapest; the all-venues requote is highest).
+transaction runs out of gas. The hardcoded limits are a worst-case bound plus
+headroom, tiered by how much quoting each entrypoint does on-chain (a single
+named venue is cheapest; the all-venues requote is highest):
+
+| Venues | Without fee | With fee |
+|---|---:|---:|
+| all (no `venues`) | 4,500,000 | 4,700,000 |
+| several | 4,500,000 | 4,700,000 |
+| one | 2,100,000 | 2,200,000 |
+
+The bound covers every whitelisted venue's costliest quote, the costliest
+execution path (a venue under-fills and the Uniswap fallback runs), and the fee
+skim. A transaction is only charged for the gas it uses, but the sender's
+balance must cover the limit times the max fee per gas.
 
 Pass [`SwapOptions.gasLimit`](/typescript/types#swapoptions) to override the
 default for a call.
@@ -149,7 +160,7 @@ import { PAMMS } from "propamm/common/pamms";
 router.gasLimitFor(); // all-venues swap
 router.gasLimitFor({ venues: [PAMMS.kipseli] }); // single-venue (cheapest)
 router.gasLimitFor({ venues: [PAMMS.fermi, PAMMS.bebop] }); // selected-venues
-router.gasLimitFor({ gasLimit: 800_000n }); // explicit override → 800000n
+router.gasLimitFor({ gasLimit: 5_000_000n }); // explicit override → 5000000n
 
 // fee preview
 const gasPrice = await client.publicClient.getGasPrice();

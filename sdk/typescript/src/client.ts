@@ -74,14 +74,21 @@ export interface WriteParams extends ReadParams {
  * Keyed by on-chain function name; the tiers reflect how much quoting each
  * entrypoint does (none → all venues). Functions absent here are sent without an
  * explicit gas limit, so viem estimates them as usual.
+ *
+ * Values are a worst-case bound plus 15% headroom, measured against the live
+ * 12-venue whitelist with Titan's pAMM state: every venue's costliest quote (the
+ * all-venue tiers), plus the costliest execution path (a venue under-fills, then
+ * the Uniswap fallback runs), plus the fee skim, scaled for 63/64 gas forwarding.
+ * Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every venue added to
+ * the whitelist adds its quote cost to the all-venue tiers.
  */
 export const GAS_LIMIT_BY_FUNCTION: Record<string, bigint> = {
-  swapV1: 700_000n,
-  swapWithFeeV1: 750_000n,
-  swapViaSelectedVenuesV1: 700_000n,
-  swapViaSelectedVenuesWithFeeV1: 750_000n,
-  swapViaVenueV1: 500_000n,
-  swapViaVenueWithFeeV1: 550_000n,
+  swapV1: 4_500_000n,
+  swapWithFeeV1: 4_700_000n,
+  swapViaSelectedVenuesV1: 4_500_000n,
+  swapViaSelectedVenuesWithFeeV1: 4_700_000n,
+  swapViaVenueV1: 2_100_000n,
+  swapViaVenueWithFeeV1: 2_200_000n,
 };
 
 export interface CallParams extends WriteParams {

@@ -26,9 +26,16 @@ import {MockCappedWethPropAMM} from "./mocks/MockCappedWethPropAMM.sol";
 import {MockDonatingQuoteVenue} from "./mocks/MockDonatingQuoteVenue.sol";
 import {IPropAMMFillable} from "../src/interfaces/IPropAMMFillable.sol";
 import {ETH_SENTINEL, WETH} from "../src/libraries/Constants.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {IAccessManaged} from "@openzeppelin/contracts/access/manager/IAccessManaged.sol";
 import "../src/libraries/Errors.sol";
+import {MaxSplitVenuesUpdated} from "../src/libraries/Events.sol";
 
 contract PropAMMRouterSplitTest is Test {
+    /// @dev ERC-7201 slot of OpenZeppelin's `Initializable` storage; the low
+    /// 8 bytes hold `_initialized`.
+    bytes32 internal constant INITIALIZABLE_SLOT = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
+
     PropAMMRouter internal router;
     AccessManager internal manager;
     MockSwapRouter02 internal uni;
@@ -62,16 +69,174 @@ contract PropAMMRouterSplitTest is Test {
         assertEq(router.MAX_LEGS(), 5);
     }
 
-    function test_maxSplitVenues_isTwelve() public view {
-        assertEq(router.MAX_SPLIT_VENUES(), 12);
+    function test_maxSplitVenues_defaultsToTwenty() public view {
+        assertEq(router.maxSplitVenues(), 20);
+    }
+
+    /// @dev `initialize` lands a fresh proxy on `Initializable` version 3 and
+    /// announces the default cap through the same event the setter uses.
+    function test_initialize_landsOnVersionThreeAndEmitsCap() public {
+        PropAMMRouter impl = new PropAMMRouter();
+        bytes memory initData =
+            abi.encodeCall(PropAMMRouter.initialize, (address(uni), address(quoter), address(manager)));
+        vm.expectEmit(true, true, true, true);
+        emit MaxSplitVenuesUpdated(0, 20);
+        vm.expectEmit(true, true, true, true);
+        emit Initializable.Initialized(3);
+        address proxy = address(new ERC1967Proxy(address(impl), initData));
+        assertEq(uint64(uint256(vm.load(proxy, INITIALIZABLE_SLOT))), 3);
+    }
+
+    /// @dev On a fresh deploy `initializeV3` is dead for EVERY caller,
+    /// including the authority's admin: the proxy is already at version 3, so
+    /// it can never reset a cap governance has since changed.
+    function test_initializeV3_revertsOnFreshProxy() public {
+        router.setMaxSplitVenues(3);
+
+        vm.prank(user);
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        router.initializeV3();
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        router.initializeV3();
+
+        assertEq(router.maxSplitVenues(), 3);
+    }
+
+    function test_initialize_cannotBeRerun() public {
+        vm.prank(user);
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        router.initialize(user, user, user);
+        assertEq(router.authority(), address(manager));
+    }
+
+    function test_implementation_initializersDisabled() public {
+        PropAMMRouter impl = new PropAMMRouter();
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        impl.initialize(address(uni), address(quoter), address(manager));
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        impl.initializeV3();
+        assertEq(impl.maxSplitVenues(), 0);
+    }
+
+    function test_isSplitAvailable_trueAtTheCap() public {
+        _addDummyVenues(20);
+        assertTrue(router.isSplitAvailable());
     }
 
     function test_isSplitAvailable_falsePastTheCap() public {
-        for (uint160 i = 1; i <= 13; i++) {
-            router.addVenue(address(i));
-        }
-        assertEq(router.whitelistedVenueCount(), 13);
+        _addDummyVenues(21);
+        assertEq(router.whitelistedVenueCount(), 21);
         assertFalse(router.isSplitAvailable());
+    }
+
+    function test_setMaxSplitVenues_updatesAndEmits() public {
+        vm.expectEmit(true, true, true, true, address(router));
+        emit MaxSplitVenuesUpdated(20, 25);
+        router.setMaxSplitVenues(25);
+        assertEq(router.maxSplitVenues(), 25);
+
+        vm.expectEmit(true, true, true, true, address(router));
+        emit MaxSplitVenuesUpdated(25, 7);
+        router.setMaxSplitVenues(7);
+        assertEq(router.maxSplitVenues(), 7);
+    }
+
+    /// @dev Unmapped on this suite's plain `AccessManager`, so the selector
+    /// falls back to `ADMIN_ROLE` (held by `owner`). The production mapping to
+    /// `UPGRADER_ROLE` is covered in `RouterAccessManager.t.sol`.
+    function test_setMaxSplitVenues_onlyAuthorized() public {
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, user));
+        router.setMaxSplitVenues(100);
+        assertEq(router.maxSplitVenues(), 20);
+    }
+
+    function test_setMaxSplitVenues_lowerCapDisablesSplit() public {
+        _addDummyVenues(5);
+        assertTrue(router.isSplitAvailable());
+
+        router.setMaxSplitVenues(4);
+        assertFalse(router.isSplitAvailable());
+
+        _fund(1000e18);
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 5));
+        router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1);
+
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 5));
+        router.swapSplitWithFeeV1(
+            address(tin),
+            address(tout),
+            1000e18,
+            0,
+            recipient,
+            block.timestamp + 1,
+            IPropAMMRouter.FrontendFee({bps: 10, recipient: address(0xFEE)})
+        );
+    }
+
+    /// @dev 21 venues trip the default cap; raising it to 21 brings the split
+    /// back with no change to the whitelist. The dummy venues have no code, so
+    /// every probe fails and the whole order goes to Uniswap — what matters is
+    /// that `_collectVenues` admits the set.
+    function test_setMaxSplitVenues_raisedCapRestoresSplit() public {
+        _addDummyVenues(21);
+        _fund(1000e18);
+        uni.setAmountOut(990e18);
+
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 21));
+        router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1);
+
+        router.setMaxSplitVenues(21);
+        assertTrue(router.isSplitAvailable());
+
+        vm.prank(user);
+        uint256 out = router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1);
+        assertEq(out, 990e18);
+    }
+
+    /// @dev `0` is the split-only off switch: any listed venue makes both
+    /// split entrypoints revert, while `swapV1` keeps working. An EMPTY
+    /// whitelist still splits (everything to Uniswap), as under any cap.
+    function test_setMaxSplitVenues_zeroDisablesSplitWhileVenuesListed() public {
+        router.setMaxSplitVenues(0);
+        assertEq(router.maxSplitVenues(), 0);
+        assertTrue(router.isSplitAvailable(), "empty whitelist is within any cap");
+
+        _fund(2000e18);
+        uni.setAmountOut(990e18);
+        vm.prank(user);
+        assertEq(router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1), 990e18);
+
+        _addDummyVenues(1);
+        assertFalse(router.isSplitAvailable());
+
+        vm.prank(user);
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 1));
+        router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1);
+
+        // Only the split is affected.
+        vm.prank(user);
+        (uint256 out,) = router.swapV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1);
+        assertEq(out, 990e18);
+    }
+
+    function testFuzz_setMaxSplitVenues_gatesIsSplitAvailable(uint8 venues, uint256 newMax) public {
+        venues = uint8(bound(venues, 0, 30));
+        _addDummyVenues(venues);
+        router.setMaxSplitVenues(newMax);
+        assertEq(router.isSplitAvailable(), venues <= newMax);
+    }
+
+    /// @dev Codeless, non-precompile addresses: `address(1..9)` are
+    /// precompiles, some of which answer arbitrary calldata successfully.
+    function _addDummyVenues(uint256 count) internal {
+        for (uint256 i = 0; i < count; i++) {
+            router.addVenue(address(uint160(0xD0000 + i)));
+        }
     }
 
     function _fund(uint256 amt) internal {
@@ -167,13 +332,29 @@ contract PropAMMRouterSplitTest is Test {
     }
 
     function test_split_revertsPastVenueCap() public {
-        for (uint160 i = 1; i <= 13; i++) {
-            router.addVenue(address(i));
-        }
+        _addDummyVenues(21);
         _fund(1000e18);
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 13));
+        vm.expectRevert(abi.encodeWithSelector(TooManyVenues.selector, 21));
         router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1);
+    }
+
+    /// @dev The old constant cap was 12; the split must now plan over 13 and
+    /// over a full 20 without reverting.
+    function test_split_plansOverThirteenAndTwentyVenues() public {
+        _fund(2000e18);
+        uni.setAmountOut(990e18);
+
+        _addDummyVenues(13);
+        vm.prank(user);
+        assertEq(router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1), 990e18);
+
+        for (uint256 i = 13; i < 20; i++) {
+            router.addVenue(address(uint160(0xD0000 + i)));
+        }
+        assertEq(router.whitelistedVenueCount(), 20);
+        vm.prank(user);
+        assertEq(router.swapSplitV1(address(tin), address(tout), 1000e18, 0, recipient, block.timestamp + 1), 990e18);
     }
 
     /// @dev Venue caps at exactly half of a 1000 order (500). The full-point

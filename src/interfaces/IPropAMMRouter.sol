@@ -258,8 +258,9 @@ interface IPropAMMRouter {
     /// `amountOutMin`, so the loss is bounded by their own stated tolerance,
     /// but `amountOutMin` is the ONLY lever here and should be set tight.
     ///
-    /// Reverts `TooManyVenues` once the whitelist exceeds `MAX_SPLIT_VENUES`;
-    /// check `isSplitAvailable()` before listing a venue. An EMPTY whitelist is
+    /// Reverts `TooManyVenues` once the whitelist exceeds the router's
+    /// `maxSplitVenues` (20 by default, settable via `setMaxSplitVenues`); check
+    /// `isSplitAvailable()` before listing a venue. An EMPTY whitelist is
     /// not an error — it routes the whole order through Uniswap V3.
     /// @param tokenIn The token being sold (or the ETH sentinel).
     /// @param tokenOut The token being bought (or the ETH sentinel).
@@ -295,10 +296,10 @@ interface IPropAMMRouter {
         FrontendFee calldata fee
     ) external payable returns (uint256 amountOut);
 
-    /// @notice False once the whitelist has outgrown `MAX_SPLIT_VENUES`, i.e.
-    /// once `swapSplitV1` / `swapSplitWithFeeV1` would revert `TooManyVenues`.
-    /// Every other entrypoint is unaffected. Check this before calling
-    /// `addVenue` if splitting must stay available.
+    /// @notice False once the whitelist has outgrown the router's
+    /// `maxSplitVenues`, i.e. once `swapSplitV1` / `swapSplitWithFeeV1` would
+    /// revert `TooManyVenues`. Every other entrypoint is unaffected. Check this
+    /// before calling `addVenue` if splitting must stay available.
     /// @return True if the whitelist is small enough for `swapSplitV1` /
     /// `swapSplitWithFeeV1` to plan over it.
     function isSplitAvailable() external view returns (bool);

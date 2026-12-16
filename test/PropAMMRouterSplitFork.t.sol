@@ -81,7 +81,7 @@ contract PropAMMRouterSplitForkTest is ForkGate {
             router.addVenue(venues[i]);
         }
         require(router.whitelistedVenueCount() == 7, "expected all 7 propAMMs listed");
-        require(router.isSplitAvailable(), "split unavailable past MAX_SPLIT_VENUES");
+        require(router.isSplitAvailable(), "split unavailable past maxSplitVenues");
 
         _fundTakerUSDC(TAKER_USDC);
         _setMaxAllowance(USDC, taker, address(router));

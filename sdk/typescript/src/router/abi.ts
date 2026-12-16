@@ -34,6 +34,7 @@ export const propAmmRouterAbi = parseAbi([
   "function whitelistedVenueAt(uint256 index) view returns (address)",
   "function paused() view returns (bool)",
   "function authority() view returns (address)",
+  "function maxSplitVenues() view returns (uint256)",
 
   // Administration (access-controlled via the AccessManager authority).
   // No typed bindings — call through `ContractClient.write` with this ABI.
@@ -42,6 +43,7 @@ export const propAmmRouterAbi = parseAbi([
   "function setFallbackFee(uint24 fee)",
   "function setPairFee(address tokenA, address tokenB, uint24 fee)",
   "function setPairFees(address[] tokenA, address[] tokenB, uint24[] fees)",
+  "function setMaxSplitVenues(uint256 newMax)",
   "function addVenue(address venue)",
   "function removeVenue(address venue)",
   "function pause()",
@@ -52,6 +54,7 @@ export const propAmmRouterAbi = parseAbi([
   "event Swapped(address indexed sender, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, address recipient, address marketMaker)",
   "event FrontendFeeCharged(address indexed feeRecipient, address indexed tokenOut, uint256 feeAmount, address indexed payer)",
   "event FallbackFeeUpdated(uint24 oldFee, uint24 newFee)",
+  "event MaxSplitVenuesUpdated(uint256 oldMax, uint256 newMax)",
   "event FallbackSwapRouterUpdated(address indexed oldRouter, address indexed newRouter)",
   "event FallbackQuoterUpdated(address indexed oldQuoter, address indexed newQuoter)",
   "event PairFeeUpdated(address indexed tokenA, address indexed tokenB, uint24 oldFee, uint24 newFee)",

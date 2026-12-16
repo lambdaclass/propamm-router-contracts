@@ -47,17 +47,20 @@ pub struct CallOverrides {
 /// return `None` and are estimated by the node as usual.
 ///
 /// The tiers reflect how much quoting each entrypoint does (none → all venues).
-/// Values are set above the worst observed gas plus headroom, calibrated against
-/// real mainnet swaps and the `test_gas_*` fork tests. `swap`/`*WithFee` quote
-/// more venues than the measured paths, so they are kept conservatively higher.
+/// Values are a worst-case bound plus 15% headroom, measured against the live
+/// 12-venue whitelist with Titan's pAMM state: every venue's costliest quote (the
+/// all-venue tiers), plus the costliest execution path (a venue under-fills, then
+/// the Uniswap fallback runs), plus the fee skim, scaled for 63/64 gas
+/// forwarding. Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every
+/// venue added to the whitelist adds its quote cost to the all-venue tiers.
 fn gas_limit_for(signature: &str) -> Option<u64> {
     Some(match signature {
-        abi::SWAP => 700_000,
-        abi::SWAP_WITH_FEE => 750_000,
-        abi::SWAP_VIA_SELECTED_VENUES => 700_000,
-        abi::SWAP_VIA_SELECTED_VENUES_WITH_FEE => 750_000,
-        abi::SWAP_VIA_VENUE => 500_000,
-        abi::SWAP_VIA_VENUE_WITH_FEE => 550_000,
+        abi::SWAP => 4_500_000,
+        abi::SWAP_WITH_FEE => 4_700_000,
+        abi::SWAP_VIA_SELECTED_VENUES => 4_500_000,
+        abi::SWAP_VIA_SELECTED_VENUES_WITH_FEE => 4_700_000,
+        abi::SWAP_VIA_VENUE => 2_100_000,
+        abi::SWAP_VIA_VENUE_WITH_FEE => 2_200_000,
         _ => return None,
     })
 }

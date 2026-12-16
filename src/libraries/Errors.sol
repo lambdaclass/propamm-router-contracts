@@ -53,9 +53,11 @@ error ZeroAmount();
 /// the bound that keeps the planner's cross-multiplied rate comparisons
 /// overflow-free.
 error AmountTooLarge(uint256 amount);
-/// @notice Thrown when the whitelist has grown past `MAX_SPLIT_VENUES`. Silent
-/// truncation is not an option: `EnumerableSet` ordering is unstable across
-/// removals, so probing "the first twelve" would be nondeterministic.
+/// @notice Thrown when the whitelist has grown past the router's
+/// `maxSplitVenues` (settable via `setMaxSplitVenues`). Silent truncation is not
+/// an option: `EnumerableSet` ordering is unstable across removals, so probing
+/// "the first `maxSplitVenues`" would be nondeterministic.
+/// @param count The current whitelist size.
 error TooManyVenues(uint256 count);
 /// @notice Thrown when the router's `tokenIn` balance FELL during the split's
 /// quote phase — some venue's quote consumed in-flight user funds (R1).
