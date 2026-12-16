@@ -2,7 +2,7 @@
 
 All notable changes to the Python SDK (`propamm`) are documented here.
 
-## [Unreleased]
+## [1.13.0] - 2026-12-18
 
 ### Changed
 

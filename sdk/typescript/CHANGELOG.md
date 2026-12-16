@@ -2,7 +2,7 @@
 
 All notable changes to the TypeScript SDK (`propamm`) are documented here.
 
-## [Unreleased]
+## [1.14.0] - 2026-12-18
 
 ### Changed
 
