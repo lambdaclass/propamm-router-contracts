@@ -677,7 +677,7 @@ contract PropAMMRouter is
         Leg[] memory plan = _planSplit(venueSet, tokenIn_, tokenOut_, amountIn);
 
         address fb = fallbackSwapRouter;
-        QuotedLeg[] memory tmp = new QuotedLeg[](plan.length + 1);
+        QuotedLeg[] memory tmp = new QuotedLeg[](plan.length);
         uint256 legCount = 0;
         uint256 fbAmount = 0;
         for (uint256 i = 0; i < plan.length; i++) {
