@@ -80,6 +80,11 @@ export const propAmmRouterAbi = parseAbi([
   "error UnexpectedETHSender()",
   "error IdenticalTokens()",
   "error FeeBpsTooHigh(uint16 requested, uint16 max)",
+  "error ZeroAmount()",
+  "error AmountTooLarge(uint256 amount)",
+  "error TooManyVenues(uint256 count)",
+  "error QuoteBalanceInvariantViolated()",
+  "error SplitAllocationMismatch(uint256 amountIn, uint256 allocated)",
   // From OpenZeppelin Pausable — what swaps revert with while paused.
   "error EnforcedPause()",
 ]);

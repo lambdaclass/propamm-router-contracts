@@ -213,6 +213,25 @@ contract PropAMMRouterQuoteSplitTest is Test {
         assertEq(tin.balanceOf(a) + tin.balanceOf(b) + tin.balanceOf(address(router)), 0);
     }
 
+    /// @dev Funded as the Kipseli caveat tells callers to, the router must keep
+    /// its balance and approve no venue, the Uniswap remainder included.
+    function test_quoteSplit_fundedRouterKeepsItsBalanceAndApprovesNothing() public {
+        address a = _fillable(300e18, 315e18);
+        address b = _capped(500e18, 10_200);
+        tin.mint(address(router), 1000e18);
+
+        (uint256 quoted, IPropAMMRouter.QuotedLeg[] memory legs) = _quote(1000e18);
+
+        assertGt(quoted, 0);
+        assertEq(legs[legs.length - 1].venue, address(uni), "no Uniswap remainder quoted");
+        assertEq(tin.balanceOf(address(router)), 1000e18, "quote moved the router's tokenIn");
+        assertEq(tin.balanceOf(a) + tin.balanceOf(b) + tin.balanceOf(address(uni)), 0);
+        assertEq(tin.allowance(address(router), a), 0);
+        assertEq(tin.allowance(address(router), b), 0);
+        assertEq(tin.allowance(address(router), address(uni)), 0);
+        assertEq(tout.totalSupply(), 0, "tokenOut minted: a leg was dispatched");
+    }
+
     function test_quoteSplit_worksWhilePaused() public {
         _fillable(300e18, 315e18);
         (uint256 before, IPropAMMRouter.QuotedLeg[] memory legsBefore) = _quote(1000e18);

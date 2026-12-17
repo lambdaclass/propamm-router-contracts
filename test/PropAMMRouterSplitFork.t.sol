@@ -169,6 +169,7 @@ contract PropAMMRouterSplitForkTest is ForkGate {
             if (venue == UNISWAP_ROUTER_02) {
                 assertEq(legOut, legs[n].amountOut, "Uniswap remainder != its quote");
             } else {
+                assertGt(legs[n].amountOut, 0, "propAMM leg quoted a zero floor");
                 assertGe(legOut, legs[n].amountOut, "propAMM leg under its quoted floor");
             }
             sum += legs[n].amountOut;

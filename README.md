@@ -47,7 +47,7 @@ The Uniswap V3 fallback branch also prices via revert-based simulation, since Qu
 
 As a consequence:
 
-- `quoteV1` and `quoteVenueV1` are not `view`. They must be called via `eth_call` (staticcall) from off-chain so the simulated swaps are rolled back automatically.
+- `quoteV1`, `quoteVenueV1`, `quoteSelectedVenuesV1` and `quoteSplitV1` are not `view`. They must be called via `eth_call` (staticcall) from off-chain so the simulated swaps are rolled back automatically.
 - The Kipseli simulation pulls `tokenIn` from the router's own balance. When quoting against Kipseli (directly via `quoteVenueV1`, or implicitly through `quoteV1` or `quoteSplitV1`), the RPC call must include a `stateDiff` override that gives the router a sufficient balance of `tokenIn`. Without the override, the Kipseli branch is silently skipped while the other branches still quote.
 
 ### Frontend fees
@@ -119,7 +119,9 @@ it is a way to retire the split, not an emergency brake; use `pause()` for that.
 same arguments and prices each planned leg. It never pulls, sends or approves tokens, but
 venue quotes run venue code, so call it through `eth_call`. It needs no approval, works
 while the router is paused, and reverts with `ZeroAmount`, `AmountTooLarge`,
-`TooManyVenues` or `IdenticalTokens` in the same cases and order as the swap. The legs
+`TooManyVenues` or `IdenticalTokens` in the same cases and order as the swap. Like the swap,
+it also reverts `QuoteBalanceInvariantViolated` if a venue's quote takes `tokenIn` from the
+router while planning. The legs
 come back in execution order, propAMM legs first and the coalesced Uniswap V3 remainder
 last. When the swap plans the same legs and every leg fills, they match its `Swapped`
 events one to one.
@@ -343,7 +345,7 @@ This prints `amountOut`, e.g. `2115659878` (≈ 2115.66 USDC for 1 WETH, with US
 
 The router is `PausableUpgradeable`. Access is governed by the `RouterAccessManager`:
 
-- `pause()` — held by `GUARDIAN_ROLE` with **zero delay**, so a security council can halt swaps instantly. While paused, `swapV1`, `swapViaVenueV1`, and `swapViaSelectedVenuesV1` revert with OpenZeppelin's `EnforcedPause` error. `quoteV1`, `quoteVenueV1`, and `quoteSelectedVenuesV1` are unaffected and remain callable.
+- `pause()` — held by `GUARDIAN_ROLE` with **zero delay**, so a security council can halt swaps instantly. While paused, `swapV1`, `swapViaVenueV1`, and `swapViaSelectedVenuesV1` revert with OpenZeppelin's `EnforcedPause` error. `quoteV1`, `quoteVenueV1`, `quoteSelectedVenuesV1`, and `quoteSplitV1` are unaffected and remain callable.
 - `unpause()` — held by `RESUMER_ROLE` with a short execution delay (default 2 hours). Because resuming is fail-open, it is deliberately *not* on the guardian's instant path: it is scheduled on the manager and executed after the delay.
 
 The state initializes to unpaused on `initialize`.
