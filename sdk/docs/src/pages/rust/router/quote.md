@@ -100,8 +100,7 @@ input (`ETH_SENTINEL`) skips the approvals and attaches `amount_in` as
 `value`.
 
 ::: info
-We're working on a better solution: an on-chain split quote function in the
-router. Until it ships, `quote_split` simulates the swap as described here.
+Simulating the swap as described here is a provisional solution until the router contract exposes an on-chain split quote function.
 :::
 
 ```rust

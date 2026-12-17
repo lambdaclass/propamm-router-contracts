@@ -106,8 +106,7 @@ under the same state and block overrides as `quote`. The simulated block runs
 (`ETH_SENTINEL`) skips the approvals and attaches `amountIn` as `value`.
 
 ::: info
-We're working on a better solution: an on-chain split quote function in the
-router. Until it ships, `quoteSplit` simulates the swap as described here.
+Simulating the swap as described here is a provisional solution until the router contract exposes an on-chain split quote function.
 :::
 
 ```ts

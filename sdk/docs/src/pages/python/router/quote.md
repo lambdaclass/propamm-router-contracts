@@ -120,8 +120,7 @@ on-chain split quote, so `quote_split` **simulates the swap itself** with
 `eth_simulateV1`, from `opts.account`, in one simulated block.
 
 ::: info
-We're working on a better solution: an on-chain split quote function in the
-router. Until it ships, `quote_split` simulates the swap as described here.
+Simulating the swap as described here is a provisional solution until the router contract exposes an on-chain split quote function.
 :::
 
 ```python
