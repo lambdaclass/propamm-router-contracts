@@ -4,8 +4,36 @@ All notable changes to the Rust SDK (`propamm`) are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- **`EL_ZORRO` (and `PAMMS`'s `elzorro` entry) now points at
+  `0x79D282a9e14a9ed1F30F458f9529822448d09B01`**, El Zorro's new contract. The
+  previous address, `0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3`, left the
+  router's whitelist on 2026-12-11.
+- **`WILBRR` (and `PAMMS`'s `wilbrr` entry) now points at
+  `0x5f4Ae506d1Ae7531544D7F6c6548aD598176C685`**, Wilbrr's new contract. The
+  previous address, `0x6E27bB694393840e253262361B79187d4899e9CF`, left the
+  router's whitelist on 2026-12-04.
+
+The router no longer accepts either previous address: `swapViaVenueV1` and
+`quoteVenueV1` revert `UnknownVenue` on it, and the selected-venue functions
+skip it. Code that hardcoded the old addresses must be updated.
+
+- `wait_for_swap` now rejects split swaps, pointing to `wait_for_split_swap`,
+  instead of reporting the first leg as the whole swap: it fails with
+  `Error::InvalidInput` when the receipt carries more than one router
+  `Swapped` event, or a router `FrontendFeeCharged` event after the `Swapped`
+  one (regular fee swaps charge first, splits last). The check reads only the
+  receipt's logs, so it holds however the split was reached. A one-leg split
+  without a fee still decodes, correctly, as a regular swap. It also fails on
+  a receipt with more than one router `FrontendFeeCharged` event, or on a
+  router event whose topics or data do not match the event's shape.
+
 ### Added
 
+- `BLOCKZEN` and `BLAZAR` venue constants in `common::pamms`, plus their `blockzen`
+  and `blazar` entries in `PAMMS` (whose length goes from 12 to 14). The router
+  whitelisted both on 2026-12-15.
 - **Split swaps.** `PropAmmRouter::swap_split` / `swap_split_with` /
   `swap_split_and_wait` / `swap_split_and_wait_with` send `swapSplitV1` (or
   `swapSplitWithFeeV1` when `SplitSwapOptions::frontend_fee` is set), which
@@ -41,18 +69,6 @@ All notable changes to the Rust SDK (`propamm`) are documented here.
 - Types `SplitSwapOptions`, `SplitSwapResult`, `SplitLeg`, `SplitQuote` and
   `SplitQuoteOptions` in `propamm::router`.
 - `examples/quote_split.rs`.
-
-### Changed
-
-- `wait_for_swap` now rejects split swaps, pointing to `wait_for_split_swap`,
-  instead of reporting the first leg as the whole swap: it fails with
-  `Error::InvalidInput` when the receipt carries more than one router
-  `Swapped` event, or a router `FrontendFeeCharged` event after the `Swapped`
-  one (regular fee swaps charge first, splits last). The check reads only the
-  receipt's logs, so it holds however the split was reached. A one-leg split
-  without a fee still decodes, correctly, as a regular swap. It also fails on
-  a receipt with more than one router `FrontendFeeCharged` event, or on a
-  router event whose topics or data do not match the event's shape.
 
 ## [1.12.1] - 2026-12-02
 

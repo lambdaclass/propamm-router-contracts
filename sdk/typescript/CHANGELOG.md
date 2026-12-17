@@ -4,8 +4,40 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- **`EL_ZORRO` (and `PAMMS`'s `elzorro` entry) now points at
+  `0x79D282a9e14a9ed1F30F458f9529822448d09B01`**, El Zorro's new contract. The
+  previous address, `0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3`, left the
+  router's whitelist on 2026-12-11.
+- **`WILBRR` (and `PAMMS`'s `wilbrr` entry) now points at
+  `0x5f4Ae506d1Ae7531544D7F6c6548aD598176C685`**, Wilbrr's new contract. The
+  previous address, `0x6E27bB694393840e253262361B79187d4899e9CF`, left the
+  router's whitelist on 2026-12-04.
+
+The router no longer accepts either previous address: `swapViaVenueV1` and
+`quoteVenueV1` revert `UnknownVenue` on it, and the selected-venue functions
+skip it. Code that hardcoded the old addresses must be updated.
+
+- `waitForSwap` now rejects router logs that are not one regular swap,
+  instead of reporting the first leg of a split as the whole swap: it throws
+  on more than one router `Swapped` event, and on a `FrontendFeeCharged` after
+  the `Swapped` (a split with a fee; regular fee swaps emit the fee first).
+  Both checks read only the receipt, so they also catch splits sent through
+  another contract. A one-leg split without a fee decodes correctly.
+- Router `Swapped` / `FrontendFeeCharged` logs are now decoded strictly
+  (`decodeEventLog`, exact topic count and data length) in `waitForSwap`,
+  `waitForSplitSwap` and `quoteSplit`: a malformed router log throws instead
+  of being skipped.
+- `waitForSwap` / `swapAndWait` return `hash` from the mined receipt
+  (`receipt.transactionHash`), which differs from the hash passed in when the
+  transaction was replaced in the mempool.
+
 ### Added
 
+- `BLOCKZEN` and `BLAZAR` venue constants in `common/pamms`, plus their `blockzen`
+  and `blazar` entries in `PAMMS` (and therefore in the `PammName` union). The router
+  whitelisted both on 2026-12-15.
 - **Split swaps.** `PropAmmRouter.swapSplit` / `swapSplitAndWait` send
   `swapSplitV1` (or `swapSplitWithFeeV1` when `SplitSwapOptions.frontendFee` is
   set), which plans the split on-chain over the whole whitelist: up to
@@ -38,22 +70,6 @@ All notable changes to the TypeScript SDK (`propamm`) are documented here.
 - Types `SplitSwapOptions`, `SplitSwapResult`, `SplitLeg`, `SplitQuote`,
   `SplitQuoteOptions`, and `FeeCharged` (now the type of `SwapResult.fee`).
 - `examples/split-quote.ts`.
-
-### Changed
-
-- `waitForSwap` now rejects router logs that are not one regular swap,
-  instead of reporting the first leg of a split as the whole swap: it throws
-  on more than one router `Swapped` event, and on a `FrontendFeeCharged` after
-  the `Swapped` (a split with a fee; regular fee swaps emit the fee first).
-  Both checks read only the receipt, so they also catch splits sent through
-  another contract. A one-leg split without a fee decodes correctly.
-- Router `Swapped` / `FrontendFeeCharged` logs are now decoded strictly
-  (`decodeEventLog`, exact topic count and data length) in `waitForSwap`,
-  `waitForSplitSwap` and `quoteSplit`: a malformed router log throws instead
-  of being skipped.
-- `waitForSwap` / `swapAndWait` return `hash` from the mined receipt
-  (`receipt.transactionHash`), which differs from the hash passed in when the
-  transaction was replaced in the mempool.
 
 ## [1.13.1] - 2026-12-02
 

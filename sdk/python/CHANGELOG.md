@@ -4,8 +4,42 @@ All notable changes to the Python SDK (`propamm`) are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- **`EL_ZORRO` (and `PAMMS`'s `elzorro` entry) now points at
+  `0x79D282a9e14a9ed1F30F458f9529822448d09B01`**, El Zorro's new contract. The
+  previous address, `0xCF211B4dD0D2be5C173Ea57Bcf938FC61d1d3bd3`, left the
+  router's whitelist on 2026-12-11.
+- **`WILBRR` (and `PAMMS`'s `wilbrr` entry) now points at
+  `0x5f4Ae506d1Ae7531544D7F6c6548aD598176C685`**, Wilbrr's new contract. The
+  previous address, `0x6E27bB694393840e253262361B79187d4899e9CF`, left the
+  router's whitelist on 2026-12-04.
+
+The router no longer accepts either previous address: `swapViaVenueV1` and
+`quoteVenueV1` revert `UnknownVenue` on it, and the selected-venue functions
+skip it. Code that hardcoded the old addresses must be updated.
+
+- **`wait_for_swap` refuses split swaps** with an `InvalidInputError` that
+  points to `wait_for_split_swap`, using only the router's logs in order. It
+  refuses a receipt with more than one router `Swapped` event (a split, or
+  several swaps in one transaction), and one whose `FrontendFeeCharged`
+  follows its `Swapped`. That second case is a one-leg split with a fee; a
+  regular fee swap charges its fee first. Previously it reported the first
+  leg as the whole swap, and a one-leg fee split's gross amount as
+  `amount_out`. A one-leg split without a fee, or with one that rounds to
+  zero, still decodes as a regular swap.
+- **Router events decode strictly** in `wait_for_swap`, `wait_for_split_swap`
+  and `quote_split`. A router `Swapped` or `FrontendFeeCharged` log whose
+  topic count or data is not exactly the event's ABI encoding (for example a
+  trailing data word or an extra topic) raises a `ClientError`. `wait_for_swap`
+  used to decode a log with a trailing data word as if it were well formed,
+  and to skip one with an extra topic silently.
+
 ### Added
 
+- `BLOCKZEN` and `BLAZAR` venue constants in `common.pamms`, plus their `blockzen`
+  and `blazar` entries in `PAMMS`. The router
+  whitelisted both on 2026-12-15.
 - **Split (multi-leg) swaps.** `PropAmmRouter.swap_split(params, opts=None)`
   sends `swapSplitV1`, or `swapSplitWithFeeV1` when
   `SplitSwapOptions.frontend_fee` is set. The router plans the split on-chain
@@ -51,24 +85,6 @@ All notable changes to the Python SDK (`propamm`) are documented here.
   USDC↔WETH splits up to about $1M against the 14-venue whitelist; larger
   orders need an explicit `gas_limit`, and a split above EIP-7825's
   16,777,216-gas transaction cap cannot execute.
-
-### Changed
-
-- **`wait_for_swap` refuses split swaps** with an `InvalidInputError` that
-  points to `wait_for_split_swap`, using only the router's logs in order. It
-  refuses a receipt with more than one router `Swapped` event (a split, or
-  several swaps in one transaction), and one whose `FrontendFeeCharged`
-  follows its `Swapped`. That second case is a one-leg split with a fee; a
-  regular fee swap charges its fee first. Previously it reported the first
-  leg as the whole swap, and a one-leg fee split's gross amount as
-  `amount_out`. A one-leg split without a fee, or with one that rounds to
-  zero, still decodes as a regular swap.
-- **Router events decode strictly** in `wait_for_swap`, `wait_for_split_swap`
-  and `quote_split`. A router `Swapped` or `FrontendFeeCharged` log whose
-  topic count or data is not exactly the event's ABI encoding (for example a
-  trailing data word or an extra topic) raises a `ClientError`. `wait_for_swap`
-  used to decode a log with a trailing data word as if it were well formed,
-  and to skip one with an extra topic silently.
 
 ## [1.12.1] - 2026-12-02
 
