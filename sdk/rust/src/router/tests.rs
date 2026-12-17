@@ -8,7 +8,7 @@ use super::*;
 use crate::client::{SimulatedBlock, SimulatedCallResult};
 use crate::common::helpers::parse_address;
 use crate::common::tokens::{USDC, WETH};
-use crate::overrides::{ContractDiffs, SlotDiffs};
+use crate::overrides::{BEACON_GENESIS_TS, ContractDiffs, SECS_PER_SLOT, SlotDiffs};
 use crate::test_support::{FakeNode, Reply};
 
 /// Two real `eth_simulateV1` call results from mainnet state (USDC -> WETH
@@ -1632,6 +1632,37 @@ fn simulating_node_at(number: Option<u64>, timestamp: Option<u64>, calls: Vec<Va
 
 fn titan_block_time() -> u64 {
     titan_snapshot().block_time_secs().unwrap()
+}
+
+#[tokio::test]
+async fn quote_split_deadline_does_not_overflow_on_a_far_future_snapshot() {
+    let node = erc20_quote_node(fixtures()["plain"]["call"].clone());
+    let snapshot = OverridesSnapshot {
+        slot: Some((u64::MAX - BEACON_GENESIS_TS) / SECS_PER_SLOT),
+        ..titan_snapshot()
+    };
+    let block_time = snapshot.block_time_secs().unwrap();
+    assert!(block_time > u64::MAX - 3600);
+
+    let _ = router_on(&node)
+        .quote_split_with(
+            USDC,
+            WETH,
+            fixture_amount_in("plain"),
+            &SplitQuoteOptions {
+                overrides: QuoteOverrides::Snapshot(snapshot),
+                account: Some(sender()),
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let (payload, _) = simulate_request(&node);
+    let swap = payload["blockStateCalls"][0]["calls"][2]["data"]
+        .as_str()
+        .unwrap();
+    let data = hex::decode(swap.trim_start_matches("0x")).unwrap();
+    assert_eq!(word(&data, 5), U256::from(block_time) + U256::from(3600u64));
 }
 
 #[tokio::test]

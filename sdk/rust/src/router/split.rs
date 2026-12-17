@@ -289,7 +289,7 @@ impl PropAmmRouter {
             amount_in,
             amount_out_min: U256::zero(),
             recipient: account,
-            deadline: U256::from(block_time + QUOTE_DEADLINE_SECS),
+            deadline: U256::from(block_time) + U256::from(QUOTE_DEADLINE_SECS),
         };
         let swap = split_swap_call(&params, opts.frontend_fee.as_ref())?;
 
