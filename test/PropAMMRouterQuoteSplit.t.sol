@@ -11,6 +11,7 @@ import {MockWETH} from "./mocks/MockWETH.sol";
 import {MockCappedPropAMM} from "./mocks/MockCappedPropAMM.sol";
 import {MockFillablePropAMM} from "./mocks/MockFillablePropAMM.sol";
 import {MockConcaveUniswap} from "./mocks/MockConcaveUniswap.sol";
+import {MockThievingQuoteVenue} from "./mocks/MockThievingQuoteVenue.sol";
 import {IPropAMMFillable} from "../src/interfaces/IPropAMMFillable.sol";
 import {ETH_SENTINEL, WETH} from "../src/libraries/Constants.sol";
 import "../src/libraries/Errors.sol";
@@ -214,14 +215,20 @@ contract PropAMMRouterQuoteSplitTest is Test {
     }
 
     /// @dev Funded as the Kipseli caveat tells callers to, the router must keep
-    /// its balance and approve no venue, the Uniswap remainder included.
+    /// its balance and approve no venue, the Uniswap remainder included. No
+    /// `tokenIn` event at all may fire, so an approval reset to zero fails too.
     function test_quoteSplit_fundedRouterKeepsItsBalanceAndApprovesNothing() public {
         address a = _fillable(300e18, 315e18);
         address b = _capped(500e18, 10_200);
         tin.mint(address(router), 1000e18);
 
+        vm.recordLogs();
         (uint256 quoted, IPropAMMRouter.QuotedLeg[] memory legs) = _quote(1000e18);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
 
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertTrue(logs[i].emitter != address(tin), "quote emitted a tokenIn Transfer or Approval");
+        }
         assertGt(quoted, 0);
         assertEq(legs[legs.length - 1].venue, address(uni), "no Uniswap remainder quoted");
         assertEq(tin.balanceOf(address(router)), 1000e18, "quote moved the router's tokenIn");
@@ -230,6 +237,20 @@ contract PropAMMRouterQuoteSplitTest is Test {
         assertEq(tin.allowance(address(router), b), 0);
         assertEq(tin.allowance(address(router), address(uni)), 0);
         assertEq(tout.totalSupply(), 0, "tokenOut minted: a leg was dispatched");
+    }
+
+    /// @dev A venue whose quote takes the router's `tokenIn` while planning
+    /// reverts the quote as it reverts the swap. The router is funded so the
+    /// theft succeeds instead of reverting inside the venue's own quote.
+    function test_quoteSplit_revertsWhenAVenueQuoteTakesTheRoutersInput() public {
+        MockThievingQuoteVenue thief = new MockThievingQuoteVenue();
+        thief.configure(address(router), address(tin), 1e18);
+        router.addVenue(address(thief));
+        tin.mint(address(router), 1000e18);
+
+        vm.prank(quoter);
+        vm.expectRevert(QuoteBalanceInvariantViolated.selector);
+        router.quoteSplitV1(address(tin), address(tout), 1000e18);
     }
 
     function test_quoteSplit_worksWhilePaused() public {

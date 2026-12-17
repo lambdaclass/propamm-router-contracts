@@ -258,8 +258,10 @@ interface IPropAMMRouter {
     /// through `eth_call`. Takes no approval and works while the router is
     /// paused. Reverts where `swapSplitV1` would revert before planning
     /// (`ZeroAmount`, `AmountTooLarge`, `TooManyVenues`, `IdenticalTokens`,
-    /// checked in that order), and bubbles up the QuoterV2 revert if the
-    /// Uniswap V3 remainder cannot be priced.
+    /// checked in that order), reverts `QuoteBalanceInvariantViolated` as the
+    /// swap does if a venue's quote takes `tokenIn` from the router while
+    /// planning, and bubbles up the QuoterV2 revert if the Uniswap V3 remainder
+    /// cannot be priced.
     ///
     /// `swapSplitV1` plans after pulling `amountIn`, and some venues price only
     /// against the router's own balance (see the README's Kipseli quote
