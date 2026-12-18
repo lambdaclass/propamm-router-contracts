@@ -36,6 +36,7 @@ contract MockConcaveUniswap {
     /// otherwise never surface.
     address public lastQuoteTokenIn;
     address public lastQuoteTokenOut;
+    uint24 public lastQuoteFee;
 
     function setReserves(uint256 rin, uint256 rout) external {
         reserveIn = rin;
@@ -58,6 +59,7 @@ contract MockConcaveUniswap {
     {
         lastQuoteTokenIn = params.tokenIn;
         lastQuoteTokenOut = params.tokenOut;
+        lastQuoteFee = params.fee;
         require(params.amountIn <= quoteRevertAboveSize, "uni: exceeds liquidity");
         return (_out(params.amountIn), 0, 0, 0);
     }

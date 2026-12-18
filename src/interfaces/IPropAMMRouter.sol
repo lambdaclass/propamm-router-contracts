@@ -45,6 +45,19 @@ interface IPropAMMRouter {
         address recipient;
     }
 
+    /// @notice One leg of a split planned by `quoteSplitV1`.
+    /// @param venue The propAMM that would fill the leg, or the fallback venue
+    /// address for the Uniswap V3 remainder.
+    /// @param amountIn The share of the order's `tokenIn` routed to `venue`.
+    /// @param amountOut The `tokenOut` the plan expects from this leg: the
+    /// leg's floor (`swapSplitV1` falls the leg back to Uniswap V3 if `venue`
+    /// delivers less) for a propAMM, and a QuoterV2 quote for the remainder.
+    struct QuotedLeg {
+        address venue;
+        uint256 amountIn;
+        uint256 amountOut;
+    }
+
     /// @notice Swaps an exact `amountIn` of `tokenIn` for as much `tokenOut` as
     /// possible, routing through the best-quoting venue and falling back to the
     /// public-venue fallback if the chosen venue fails to fill.
@@ -238,6 +251,43 @@ interface IPropAMMRouter {
         external
         returns (uint256 bestAmountOut, address bestVenue);
 
+    /// @notice Quotes `swapSplitV1`: runs its split planner for the same
+    /// arguments and prices each planned leg. Never pulls, sends or approves
+    /// tokens.
+    /// @dev Not `view`: venue quotes run arbitrary venue code, so call it
+    /// through `eth_call`. Takes no approval and works while the router is
+    /// paused. Reverts where `swapSplitV1` would revert before planning
+    /// (`ZeroAmount`, `AmountTooLarge`, `TooManyVenues`, `IdenticalTokens`,
+    /// checked in that order), reverts `QuoteBalanceInvariantViolated` as the
+    /// swap does if a venue's quote takes `tokenIn` from the router while
+    /// planning, and bubbles up the QuoterV2 revert if the Uniswap V3 remainder
+    /// cannot be priced.
+    ///
+    /// `swapSplitV1` plans after pulling `amountIn`, and some venues price only
+    /// against the router's own balance (see the README's Kipseli quote
+    /// caveat). Give the router `amountIn` more of the token it sells (WETH for
+    /// the ETH sentinel) through a `stateDiff` override, or those venues drop
+    /// out of the plan. A venue whose quote depends on any other effect of the
+    /// pull can still plan differently here.
+    ///
+    /// The legs come back in execution order and, when the plan is the same
+    /// and every leg fills, match `swapSplitV1`'s `Swapped` events one-to-one.
+    /// A propAMM leg's `amountOut` is the floor `swapSplitV1` holds it to,
+    /// pro-rated from the venue's probe quote. The Uniswap V3 remainder's
+    /// `amountOut` is one QuoterV2 quote for every input not placed with a
+    /// propAMM, the input `swapSplitV1` sends to Uniswap V3 in one swap. It is
+    /// priced before any propAMM leg runs, so a venue that trades the same pool
+    /// while filling its leg can leave the remainder short of it.
+    /// @param tokenIn The token being sold (or the ETH sentinel).
+    /// @param tokenOut The token being bought (or the ETH sentinel).
+    /// @param amountIn The exact input to split. Bounded to `type(uint128).max`.
+    /// @return amountOut The sum of every leg's `amountOut`.
+    /// @return legs The planned legs, propAMM legs first and the Uniswap V3
+    /// remainder, if any, last.
+    function quoteSplitV1(address tokenIn, address tokenOut, uint256 amountIn)
+        external
+        returns (uint256 amountOut, QuotedLeg[] memory legs);
+
     /// @notice Splits one exact-input swap across whitelisted propAMM venues,
     /// planning the split ONCHAIN in this same transaction.
     /// @dev Takes exactly the same arguments as `swapV1`. It returns only
@@ -298,7 +348,8 @@ interface IPropAMMRouter {
 
     /// @notice False once the whitelist has outgrown the router's
     /// `maxSplitVenues`, i.e. once `swapSplitV1` / `swapSplitWithFeeV1` would
-    /// revert `TooManyVenues`. Every other entrypoint is unaffected. Check this
+    /// revert `TooManyVenues`. `quoteSplitV1` reverts with them; every other
+    /// entrypoint is unaffected. Check this
     /// before calling `addVenue` if splitting must stay available.
     /// @return True if the whitelist is small enough for `swapSplitV1` /
     /// `swapSplitWithFeeV1` to plan over it.

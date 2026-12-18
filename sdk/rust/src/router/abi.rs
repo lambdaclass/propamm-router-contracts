@@ -39,6 +39,9 @@ pub const SWAP_SPLIT_WITH_FEE: &str =
 pub const QUOTE: &str = "quoteV1(address,address,uint256)";
 pub const QUOTE_VENUE: &str = "quoteVenueV1(address,address,address,uint256)";
 pub const QUOTE_SELECTED_VENUES: &str = "quoteSelectedVenuesV1(address[],address,address,uint256)";
+/// Quotes `swapSplitV1`: the planned legs and their outputs. Never pulls, sends
+/// or approves tokens; call it through `eth_call`.
+pub const QUOTE_SPLIT: &str = "quoteSplitV1(address,address,uint256)";
 
 // Views
 pub const FALLBACK_SWAP_ROUTER: &str = "fallbackSwapRouter()";
@@ -108,6 +111,7 @@ pub const FUNCTIONS: &[&str] = &[
     QUOTE,
     QUOTE_VENUE,
     QUOTE_SELECTED_VENUES,
+    QUOTE_SPLIT,
     FALLBACK_SWAP_ROUTER,
     FALLBACK_QUOTER,
     FALLBACK_FEE,
@@ -168,7 +172,8 @@ const ERROR_SIGNATURES: &[&str] = &[
     "IdenticalTokens()",
     "FeeBpsTooHigh(uint16,uint16)",
     "EnforcedPause()",
-    // Split-only (`swapSplitV1` / `swapSplitWithFeeV1`).
+    // Split-only (`swapSplitV1` / `swapSplitWithFeeV1`); all but
+    // `SplitAllocationMismatch` also come from `quoteSplitV1`.
     "ZeroAmount()",
     "AmountTooLarge(uint256)",
     "TooManyVenues(uint256)",

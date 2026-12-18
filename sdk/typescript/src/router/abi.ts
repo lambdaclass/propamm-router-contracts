@@ -8,6 +8,7 @@ import { parseAbi } from "viem";
  */
 export const propAmmRouterAbi = parseAbi([
   "struct FrontendFee { uint16 bps; address recipient; }",
+  "struct QuotedLeg { address venue; uint256 amountIn; uint256 amountOut; }",
 
   // Swaps
   "function swapV1(address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, address recipient, uint256 deadline) payable returns (uint256 amountOut, address executedVenue)",
@@ -23,6 +24,7 @@ export const propAmmRouterAbi = parseAbi([
   "function quoteV1(address tokenIn, address tokenOut, uint256 amount) returns (uint256 bestQuote, address venue)",
   "function quoteVenueV1(address venue, address tokenIn, address tokenOut, uint256 amount) returns (uint256 amountOut, address quotedVenue)",
   "function quoteSelectedVenuesV1(address[] venues, address tokenIn, address tokenOut, uint256 amountIn) returns (uint256 bestAmountOut, address bestVenue)",
+  "function quoteSplitV1(address tokenIn, address tokenOut, uint256 amountIn) returns (uint256 amountOut, QuotedLeg[] legs)",
 
   // Views
   "function fallbackSwapRouter() view returns (address)",

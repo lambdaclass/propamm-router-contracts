@@ -127,6 +127,66 @@ contract PropAMMRouterSplitForkTest is ForkGate {
         console2.log(string.concat("RESULT|split_real_propamm_legs_filled|", vm.toString(propAmmLegs)));
     }
 
+    /// @notice `quoteSplitV1` against the live venues must describe the swap
+    /// `swapSplitV1` then executes in the same state, leg for leg.
+    /// @dev The quote runs with the router funded, as the README's Kipseli
+    /// caveat tells off-chain callers to do with a `stateDiff`; the funding is
+    /// rolled back before the swap so the swap's own pull is the only balance.
+    /// The swap always runs and takes no minimum, so a quote it does not honour
+    /// fails an assertion instead of reverting. Every comparison runs first;
+    /// the test then skips if neither the quote nor the swap placed a propAMM
+    /// leg, since a pass would not have exercised the propAMM half. Assumes no
+    /// propAMM leg trades the fallback pool, which would move the remainder's
+    /// price.
+    function test_quoteSplitMatchesLiveSwap() public {
+        uint256 snap = vm.snapshotState();
+        _setUSDCBalance(address(router), IERC20(USDC).balanceOf(address(router)) + SPLIT_AMOUNT);
+        (uint256 quoted, IPropAMMRouter.QuotedLeg[] memory legs) = router.quoteSplitV1(USDC, WETH, SPLIT_AMOUNT);
+        require(vm.revertToState(snap), "revertToState failed");
+
+        vm.recordLogs();
+        vm.prank(taker);
+        uint256 amountOut = router.swapSplitV1(USDC, WETH, SPLIT_AMOUNT, 0, taker, block.timestamp + 300);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256 quotedPropAmmLegs;
+        for (uint256 i = 0; i < legs.length; i++) {
+            if (legs[i].venue != UNISWAP_ROUTER_02) quotedPropAmmLegs++;
+        }
+        uint256 executedPropAmmLegs = _countPropAmmLegs(logs);
+        console2.log(string.concat("RESULT|quote_split_live_quoted_propamm_legs|", vm.toString(quotedPropAmmLegs)));
+        console2.log(string.concat("RESULT|quote_split_live_executed_propamm_legs|", vm.toString(executedPropAmmLegs)));
+
+        uint256 n;
+        uint256 sum;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length == 0 || logs[i].topics[0] != IPropAMMRouter.Swapped.selector) continue;
+            (uint256 legIn, uint256 legOut,, address venue) =
+                abi.decode(logs[i].data, (uint256, uint256, address, address));
+            require(n < legs.length, "more Swapped events than quoted legs");
+            assertEq(venue, legs[n].venue, "executed venue != quoted venue");
+            assertEq(legIn, legs[n].amountIn, "executed amountIn != quoted amountIn");
+            if (venue == UNISWAP_ROUTER_02) {
+                assertEq(legOut, legs[n].amountOut, "Uniswap remainder != its quote");
+            } else {
+                assertGt(legs[n].amountOut, 0, "propAMM leg quoted a zero floor");
+                assertGe(legOut, legs[n].amountOut, "propAMM leg under its quoted floor");
+            }
+            sum += legs[n].amountOut;
+            n++;
+        }
+        assertEq(n, legs.length, "fewer Swapped events than quoted legs");
+        assertEq(sum, quoted, "quote != sum of its legs");
+        assertGe(amountOut, quoted, "swap delivered less than the quote");
+
+        console2.log(string.concat("RESULT|quote_split_live_quoted|", vm.toString(quoted)));
+        console2.log(string.concat("RESULT|quote_split_live_delivered|", vm.toString(amountOut)));
+
+        if (!failed() && quotedPropAmmLegs == 0 && executedPropAmmLegs == 0) {
+            vm.skip(true, "neither the live quote nor the swap placed a propAMM leg at this fork block");
+        }
+    }
+
     /// @notice THE MERGE GATE. Same shape as `test_split_worstCaseProbeGas` in
     /// the mock suite, run against the seven real venues: measures the gas
     /// `swapSplitV1` actually spends probing them, which is what decides
@@ -210,9 +270,13 @@ contract PropAMMRouterSplitForkTest is ForkGate {
     /// @dev (Re)funds `taker` with USDC by writing its balance slot directly,
     /// same technique as `PropAMMRouterForkTests._fundTakerUSDC`.
     function _fundTakerUSDC(uint256 amount) internal {
-        bytes32 slot = keccak256(abi.encode(taker, USDC_BALANCES_SLOT));
+        _setUSDCBalance(taker, amount);
+    }
+
+    function _setUSDCBalance(address account, uint256 amount) internal {
+        bytes32 slot = keccak256(abi.encode(account, USDC_BALANCES_SLOT));
         vm.store(USDC, slot, bytes32(amount));
-        assertEq(IERC20(USDC).balanceOf(taker), amount, "USDC fund failed");
+        assertEq(IERC20(USDC).balanceOf(account), amount, "USDC fund failed");
     }
 
     function _setMaxAllowance(address token, address owner, address spender) internal {

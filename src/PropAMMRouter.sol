@@ -67,7 +67,7 @@ contract PropAMMRouter is
     /// storage layout append-only.
     EnumerableSet.AddressSet private _whitelistedVenues;
     /// @notice Largest whitelist `swapSplitV1` / `swapSplitWithFeeV1` will plan
-    /// over. Past it both revert `TooManyVenues` rather than truncate, because
+    /// over. Past it both, and `quoteSplitV1`, revert `TooManyVenues` rather than truncate, because
     /// `EnumerableSet` ordering shifts on removal and a truncated probe set would
     /// be nondeterministic. Check `isSplitAvailable()` before listing a venue.
     /// Set to `DEFAULT_MAX_SPLIT_VENUES` (20) by `initialize` on a fresh deploy
@@ -663,6 +663,43 @@ contract PropAMMRouter is
         amountOut = FrontendFees._skimAndDisburse(tokenOut, deliveredGross, fee, recipient, amountOutMin);
     }
 
+    /// @inheritdoc IPropAMMRouter
+    /// @dev Runs its checks in `swapSplitV1`'s order, so a call that breaks
+    /// several gets the same error from both. Coalesces every fallback leg into
+    /// one quote, as `_executeLegs` coalesces them into one swap.
+    function quoteSplitV1(address tokenIn, address tokenOut, uint256 amountIn)
+        external
+        returns (uint256 amountOut, QuotedLeg[] memory legs)
+    {
+        _validateSplitParams(amountIn);
+        address[] memory venueSet = _collectVenues();
+        (address tokenIn_, address tokenOut_) = _resolveSplitTokens(tokenIn, tokenOut);
+        Leg[] memory plan = _planSplit(venueSet, tokenIn_, tokenOut_, amountIn);
+
+        address fb = fallbackSwapRouter;
+        QuotedLeg[] memory tmp = new QuotedLeg[](plan.length);
+        uint256 legCount = 0;
+        uint256 fbAmount = 0;
+        for (uint256 i = 0; i < plan.length; i++) {
+            if (plan[i].venue == fb) {
+                fbAmount += plan[i].amountIn;
+                continue;
+            }
+            tmp[legCount++] = QuotedLeg({venue: plan[i].venue, amountIn: plan[i].amountIn, amountOut: plan[i].minOut});
+            amountOut += plan[i].minOut;
+        }
+        if (fbAmount > 0) {
+            uint256 fbOut = _quoteVenue(fb, tokenIn_, tokenOut_, fbAmount);
+            tmp[legCount++] = QuotedLeg({venue: fb, amountIn: fbAmount, amountOut: fbOut});
+            amountOut += fbOut;
+        }
+
+        legs = new QuotedLeg[](legCount);
+        for (uint256 i = 0; i < legCount; i++) {
+            legs[i] = tmp[i];
+        }
+    }
+
     /// @dev `amountIn` is capped at uint128 because `SplitPlanner` compares
     /// rates by cross-multiplying quoted outputs with fills.
     function _validateSplitParams(uint256 amountIn) internal pure {
@@ -682,23 +719,30 @@ contract PropAMMRouter is
         }
     }
 
+    /// @dev Resolves both ETH sentinels to WETH and rejects `tokenIn == tokenOut`
+    /// on the resolved pair, before any probe is spent planning a route for a
+    /// pair no venue can fill.
+    function _resolveSplitTokens(address tokenIn, address tokenOut)
+        internal
+        pure
+        returns (address tokenIn_, address tokenOut_)
+    {
+        tokenIn_ = tokenIn == ETH_SENTINEL ? WETH : tokenIn;
+        tokenOut_ = tokenOut == ETH_SENTINEL ? WETH : tokenOut;
+        require(tokenIn_ != tokenOut_, IdenticalTokens());
+    }
+
     /// @dev Pulls `amountIn` from the caller (wrapping ETH when `tokenIn` is the
     /// sentinel) and returns the resolved ERC-20s the swap will sell and buy.
-    /// This is where `tokenIn == tokenOut` is rejected — the first point at
-    /// which BOTH sentinels are resolved, and deliberately BEFORE the transfer,
-    /// since checking it later would spend a full probe phase planning a route
-    /// for a pair no venue can fill.
+    /// Tokens are resolved and checked BEFORE the transfer.
     function _pullSplitFunds(address tokenIn, address tokenOut, uint256 amountIn)
         internal
         returns (address tokenIn_, address tokenOut_)
     {
-        tokenIn_ = tokenIn;
-        tokenOut_ = tokenOut == ETH_SENTINEL ? WETH : tokenOut;
-        require((tokenIn == ETH_SENTINEL ? WETH : tokenIn) != tokenOut_, IdenticalTokens());
+        (tokenIn_, tokenOut_) = _resolveSplitTokens(tokenIn, tokenOut);
         if (tokenIn == ETH_SENTINEL) {
             require(msg.value == amountIn, InvalidValue(amountIn, msg.value));
             IWETH(WETH).deposit{value: msg.value}();
-            tokenIn_ = WETH;
         } else {
             require(msg.value == 0, InvalidValue(0, msg.value));
             IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);
@@ -1393,11 +1437,11 @@ contract PropAMMRouter is
     /// keep up with a growing whitelist without a contract upgrade; planning gas
     /// grows with the whitelist (two probes per venue plus an insertion sort), so
     /// raise it deliberately. Lowering it below `whitelistedVenueCount()` makes
-    /// both split entrypoints revert `TooManyVenues` and `isSplitAvailable()`
-    /// return false; no other entrypoint is affected.
+    /// both split entrypoints and `quoteSplitV1` revert `TooManyVenues` and
+    /// `isSplitAvailable()` return false; no other entrypoint is affected.
     ///
     /// `0` is allowed, as a split-only off switch: while any venue is listed,
-    /// both split entrypoints revert `TooManyVenues`. With an EMPTY whitelist a
+    /// both split entrypoints and `quoteSplitV1` revert `TooManyVenues`. With an EMPTY whitelist a
     /// split still runs and routes the whole order through Uniswap V3, exactly as
     /// it does under any cap. This setter sits behind a delayed role, so `0` is a
     /// deliberate way to retire the split, not an emergency brake — `pause()` is
@@ -1431,7 +1475,7 @@ contract PropAMMRouter is
     /// Uniswap fallback engages — no funds are stranded.
     ///
     /// Listing past `maxSplitVenues` disables `swapSplitV1` / `swapSplitWithFeeV1`
-    /// entirely (they start reverting `TooManyVenues`) without affecting this or any
+    /// and `quoteSplitV1` entirely (they start reverting `TooManyVenues`) without affecting this or any
     /// other venue's use in `swapV1` / `quoteV1`. Check `isSplitAvailable()` first if
     /// splitting should stay available, or raise the cap with `setMaxSplitVenues`.
     /// @param venue The venue address to whitelist.

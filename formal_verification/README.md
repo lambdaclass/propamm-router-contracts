@@ -184,8 +184,8 @@ address the router hard-codes.
 
 Re-entrancy is not modeled: `SymNastyVenue` never calls back into the router.
 The swap entry points are `nonReentrant`, and the unguarded quote functions
-(`quoteV1`, `quoteVenueV1`, `quoteSelectedVenuesV1`) only read prices and move
-no tokens.
+(`quoteV1`, `quoteVenueV1`, `quoteSelectedVenuesV1`, `quoteSplitV1`) only read
+prices and move no tokens.
 
 The ETH and fee checks use the `IPropAMMFillable` venue only: the code they add
 (wrap, unwrap, fee skim) runs after pricing, so it does not depend on which
