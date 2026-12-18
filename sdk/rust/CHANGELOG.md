@@ -25,7 +25,10 @@ skip it. Code that hardcoded the old addresses must be updated.
   `Swapped` event, or a router `FrontendFeeCharged` event after the `Swapped`
   one (regular fee swaps charge first, splits last). The check reads only the
   receipt's logs, so it holds however the split was reached. A one-leg split
-  without a fee still decodes, correctly, as a regular swap. It also fails on
+  without a fee still decodes, correctly, as a regular swap. So does a one-leg
+  split whose fee rounds to zero, which emits no fee event; with an output
+  token that takes a cut on transfer, its `amount_out` is what reached the
+  router, which can exceed what the recipient got. It also fails on
   a receipt with more than one router `FrontendFeeCharged` event, or on a
   router event whose topics or data do not match the event's shape.
 
@@ -44,7 +47,9 @@ skip it. Code that hardcoded the old addresses must be updated.
   `amount_out` as the legs' sum minus the frontend fee, as emitted (a fee
   split whose output token takes a cut on transfer delivers less). It fails
   when a fee is charged before a `Swapped` event, more than once, or when the
-  legs disagree on sender, tokens or recipient.
+  legs disagree on sender, tokens or recipient. Several router swaps by the
+  same sender for the same pair and recipient in one transaction cannot be
+  separated and are reported as one.
 - `PropAmmRouter::quote_split` / `quote_split_with`, which simulate a split
   swap with `eth_simulateV1` under the same state and block overrides `quote`
   uses and return `SplitQuote` (the swap's return value as `amount_out`, legs,

@@ -21,10 +21,14 @@ skip it. Code that hardcoded the old addresses must be updated.
 
 - `waitForSwap` now rejects router logs that are not one regular swap,
   instead of reporting the first leg of a split as the whole swap: it throws
-  on more than one router `Swapped` event, and on a `FrontendFeeCharged` after
-  the `Swapped` (a split with a fee; regular fee swaps emit the fee first).
-  Both checks read only the receipt, so they also catch splits sent through
-  another contract. A one-leg split without a fee decodes correctly.
+  on more than one router `Swapped` event, on a `FrontendFeeCharged` after
+  the `Swapped` (a split with a fee; regular fee swaps emit the fee first),
+  and on more than one `FrontendFeeCharged`. The checks read only the
+  receipt, so they also catch splits sent through another contract. A
+  one-leg split without a fee decodes correctly. So does a one-leg split
+  whose fee rounds to zero, which emits no fee event; with an output token
+  that takes a cut on transfer, its `amountOut` is what reached the router,
+  which can exceed what the recipient got.
 - Router `Swapped` / `FrontendFeeCharged` logs are now decoded strictly
   (`decodeEventLog`, exact topic count and data length) in `waitForSwap`,
   `waitForSplitSwap` and `quoteSplit`: a malformed router log throws instead
@@ -44,9 +48,12 @@ skip it. Code that hardcoded the old addresses must be updated.
   `MAX_LEGS` (5) propAMM legs plus one coalesced Uniswap V3 leg for the
   remainder. `waitForSplitSwap` decodes every router `Swapped` event into
   `SplitSwapResult.legs` (gross per-leg amounts, execution order) and reports
-  the net `amountOut` as emitted (the legs' sum minus the frontend fee). It
-  expects exactly one split and throws on a fee before a leg, on more than one
-  fee, and on legs that disagree on sender, tokens or recipient.
+  the net `amountOut` as emitted (the legs' sum minus the frontend fee; a fee
+  split whose output token takes a cut on transfer delivers less). It expects
+  exactly one split and throws on a fee before a leg, on more than one fee,
+  and on legs that disagree on sender, tokens or recipient. Several router
+  swaps by the same sender for the same pair and recipient in one
+  transaction cannot be separated and are reported as one.
 - `PropAmmRouter.quoteSplit`, which simulates a split swap with
   `eth_simulateV1` under the same state and block overrides `quote` uses and
   returns `SplitQuote` (the swap's return value as the net `amountOut`, legs,
@@ -56,7 +63,8 @@ skip it. Code that hardcoded the old addresses must be updated.
   fail with a specific error. Every simulated call must succeed, and the
   result is checked against the request: account, tokens, input, the fee
   event (recipient, token, payer, amount), the return value against the
-  events, and the simulated block number and timestamp.
+  events, and the simulated block number and timestamp. While the router is
+  paused, the simulated swap reverts with `EnforcedPause()`.
 - `isSplitAvailable()` and `maxSplitVenues()` views, and `gasLimitForSplit`.
 - `BPS_DENOMINATOR` (10,000) exported from `propamm/common/helpers`.
 - `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` in
