@@ -2,7 +2,7 @@
 
 All notable changes to the Python SDK (`propamm`) are documented here.
 
-## [Unreleased]
+## [1.13.0] - 2026-12-18
 
 ### Changed
 
@@ -26,8 +26,12 @@ skip it. Code that hardcoded the old addresses must be updated.
   follows its `Swapped`. That second case is a one-leg split with a fee; a
   regular fee swap charges its fee first. Previously it reported the first
   leg as the whole swap, and a one-leg fee split's gross amount as
-  `amount_out`. A one-leg split without a fee, or with one that rounds to
-  zero, still decodes as a regular swap.
+  `amount_out`. It also raises an `InvalidInputError` on a receipt with more
+  than one router `FrontendFeeCharged` event. A one-leg split without a fee
+  still decodes as a regular swap. A one-leg split whose fee rounds to zero
+  emits no fee event and decodes as a regular swap too; with an output token
+  that takes a cut on transfer, its `amount_out` is what reached the router,
+  which can exceed what the recipient got.
 - **Router events decode strictly** in `wait_for_swap`, `wait_for_split_swap`
   and `quote_split`. A router `Swapped` or `FrontendFeeCharged` log whose
   topic count or data is not exactly the event's ABI encoding (for example a
@@ -68,13 +72,16 @@ skip it. Code that hardcoded the old addresses must be updated.
     approval raises a `RevertError` naming the step.
   - The result must be the requested trade: sender, tokens, recipient, total
     input, and the simulated block's number and timestamp. A fee event must
-    carry exactly `floor(gross * bps / 10000)` of `token_out`, paid by the
-    account to the fee recipient, and is absent only when that rounds to zero.
+    appear exactly when a fee was requested and `floor(gross * bps / 10000)`
+    is non-zero, carrying that amount of `token_out`, paid by the account to
+    the fee recipient.
     The return value must equal the legs' output (minus the fee for an
     `ETH_SENTINEL` output), or be at most that for an ERC-20 output with a
     fee. Any mismatch, including router events that are not one split,
     raises a `ClientError`.
   - An RPC without `eth_simulateV1` raises a `ClientError` that says so.
+  - While the router is paused, the simulated swap reverts with
+    `EnforcedPause()`.
 - `ContractClient.simulate(calls, *, sender, ...)`, which runs one
   `eth_simulateV1` block and returns a `SimulatedBlock` (its `number`,
   `timestamp` and a `SimulatedCall` per call). It raises a `ClientError` when
