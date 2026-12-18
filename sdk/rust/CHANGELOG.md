@@ -25,12 +25,12 @@ skip it. Code that hardcoded the old addresses must be updated.
   `Swapped` event, or a router `FrontendFeeCharged` event after the `Swapped`
   one (regular fee swaps charge first, splits last). The check reads only the
   receipt's logs, so it holds however the split was reached. A one-leg split
-  without a fee still decodes, correctly, as a regular swap. So does a one-leg
-  split whose fee rounds to zero, which emits no fee event; with an output
-  token that takes a cut on transfer, its `amount_out` is what reached the
-  router, which can exceed what the recipient got. It also fails on
-  a receipt with more than one router `FrontendFeeCharged` event, or on a
-  router event whose topics or data do not match the event's shape.
+  without a fee still decodes, correctly, as a regular swap. A one-leg split
+  whose fee rounds to zero emits no fee event and decodes as a regular swap
+  too; with an output token that takes a cut on transfer, its `amount_out` is
+  what reached the router, which can exceed what the recipient got. It also
+  fails on a receipt with more than one router `FrontendFeeCharged` event, or
+  on a router event whose topics or data do not match the event's shape.
 
 ### Added
 

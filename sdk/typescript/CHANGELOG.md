@@ -25,10 +25,10 @@ skip it. Code that hardcoded the old addresses must be updated.
   the `Swapped` (a split with a fee; regular fee swaps emit the fee first),
   and on more than one `FrontendFeeCharged`. The checks read only the
   receipt, so they also catch splits sent through another contract. A
-  one-leg split without a fee decodes correctly. So does a one-leg split
-  whose fee rounds to zero, which emits no fee event; with an output token
-  that takes a cut on transfer, its `amountOut` is what reached the router,
-  which can exceed what the recipient got.
+  one-leg split without a fee decodes correctly. A one-leg split whose fee
+  rounds to zero emits no fee event and decodes as a regular swap too; with
+  an output token that takes a cut on transfer, its `amountOut` is what
+  reached the router, which can exceed what the recipient got.
 - Router `Swapped` / `FrontendFeeCharged` logs are now decoded strictly
   (`decodeEventLog`, exact topic count and data length) in `waitForSwap`,
   `waitForSplitSwap` and `quoteSplit`: a malformed router log throws instead

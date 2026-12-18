@@ -22,15 +22,16 @@ skip it. Code that hardcoded the old addresses must be updated.
 - **`wait_for_swap` refuses split swaps** with an `InvalidInputError` that
   points to `wait_for_split_swap`, using only the router's logs in order. It
   refuses a receipt with more than one router `Swapped` event (a split, or
-  several swaps in one transaction), one with more than one router
-  `FrontendFeeCharged` event, and one whose `FrontendFeeCharged` follows its
-  `Swapped`. That second case is a one-leg split with a fee; a
+  several swaps in one transaction), and one whose `FrontendFeeCharged`
+  follows its `Swapped`. That second case is a one-leg split with a fee; a
   regular fee swap charges its fee first. Previously it reported the first
   leg as the whole swap, and a one-leg fee split's gross amount as
-  `amount_out`. A one-leg split without a fee, or with one that rounds to
-  zero, still decodes as a regular swap. In the second case, with an output
-  token that takes a cut on transfer, `amount_out` is what reached the
-  router, which can exceed what the recipient got.
+  `amount_out`. It also raises an `InvalidInputError` on a receipt with more
+  than one router `FrontendFeeCharged` event. A one-leg split without a fee
+  still decodes as a regular swap. A one-leg split whose fee rounds to zero
+  emits no fee event and decodes as a regular swap too; with an output token
+  that takes a cut on transfer, its `amount_out` is what reached the router,
+  which can exceed what the recipient got.
 - **Router events decode strictly** in `wait_for_swap`, `wait_for_split_swap`
   and `quote_split`. A router `Swapped` or `FrontendFeeCharged` log whose
   topic count or data is not exactly the event's ABI encoding (for example a
