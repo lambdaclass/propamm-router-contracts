@@ -275,7 +275,9 @@ interface IPropAMMRouter {
     /// A propAMM leg's `amountOut` is the floor `swapSplitV1` holds it to,
     /// pro-rated from the venue's probe quote. The Uniswap V3 remainder's
     /// `amountOut` is one QuoterV2 quote for every input not placed with a
-    /// propAMM, the input `swapSplitV1` sends to Uniswap V3 in one swap.
+    /// propAMM, the input `swapSplitV1` sends to Uniswap V3 in one swap. It is
+    /// priced before any propAMM leg runs, so a venue that trades the same pool
+    /// while filling its leg can leave the remainder short of it.
     /// @param tokenIn The token being sold (or the ETH sentinel).
     /// @param tokenOut The token being bought (or the ETH sentinel).
     /// @param amountIn The exact input to split. Bounded to `type(uint128).max`.
