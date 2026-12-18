@@ -16,6 +16,8 @@ export const propAmmRouterAbi = parseAbi([
   "function swapViaVenueWithFeeV1(address venue, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, address recipient, uint256 deadline, FrontendFee fee) payable returns (uint256 amountOut)",
   "function swapViaSelectedVenuesV1(address[] venues, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, address recipient, uint256 deadline) payable returns (uint256 amountOut, address executedVenue)",
   "function swapViaSelectedVenuesWithFeeV1(address[] venues, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, address recipient, uint256 deadline, FrontendFee fee) payable returns (uint256 amountOut, address executedVenue)",
+  "function swapSplitV1(address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, address recipient, uint256 deadline) payable returns (uint256 amountOut)",
+  "function swapSplitWithFeeV1(address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, address recipient, uint256 deadline, FrontendFee fee) payable returns (uint256 amountOut)",
 
   // Quotes — nonpayable (not view) on-chain; call off-chain via simulation
   "function quoteV1(address tokenIn, address tokenOut, uint256 amount) returns (uint256 bestQuote, address venue)",
@@ -35,6 +37,8 @@ export const propAmmRouterAbi = parseAbi([
   "function paused() view returns (bool)",
   "function authority() view returns (address)",
   "function maxSplitVenues() view returns (uint256)",
+  "function isSplitAvailable() view returns (bool)",
+  "function MAX_LEGS() view returns (uint256)",
 
   // Administration (access-controlled via the AccessManager authority).
   // No typed bindings — call through `ContractClient.write` with this ABI.
@@ -78,6 +82,11 @@ export const propAmmRouterAbi = parseAbi([
   "error UnexpectedETHSender()",
   "error IdenticalTokens()",
   "error FeeBpsTooHigh(uint16 requested, uint16 max)",
+  "error ZeroAmount()",
+  "error AmountTooLarge(uint256 amount)",
+  "error TooManyVenues(uint256 count)",
+  "error QuoteBalanceInvariantViolated()",
+  "error SplitAllocationMismatch(uint256 amountIn, uint256 allocated)",
   // From OpenZeppelin Pausable — what swaps revert with while paused.
   "error EnforcedPause()",
 ]);

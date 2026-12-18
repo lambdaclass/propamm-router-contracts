@@ -95,6 +95,33 @@ let venues: Vec<Address> = router.get_whitelisted_venues().await?;
 pub async fn paused(&self) -> Result<bool>
 ```
 
-Whether swaps are paused. Quote functions remain callable while paused.
+Whether swaps are paused. Quote functions remain callable while paused,
+except [`quote_split`](/rust/router/quote#quote-split): it simulates a
+`whenNotPaused` swap entrypoint, so it fails with `EnforcedPause()`.
 
 **Returns** `Result<bool>`
+
+## is_split_available
+
+```rust
+pub async fn is_split_available(&self) -> Result<bool>
+```
+
+Whether the whitelist fits within `max_split_venues()`: `false` once it has
+grown past it, at which point [split swaps](/rust/router/swap#split-swaps)
+revert `TooManyVenues`. Every other entrypoint is unaffected. It only compares
+those two sizes: while the router is paused, both split entrypoints revert
+`EnforcedPause()` regardless (check [`paused`](#paused)).
+
+**Returns** `Result<bool>`
+
+## max_split_venues
+
+```rust
+pub async fn max_split_venues(&self) -> Result<U256>
+```
+
+The largest whitelist a split swap will plan over (20 by default, set by the
+router's admin).
+
+**Returns** `Result<U256>`

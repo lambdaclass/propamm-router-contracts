@@ -19,11 +19,72 @@ The router no longer accepts either previous address: `swapViaVenueV1` and
 `quoteVenueV1` revert `UnknownVenue` on it, and the selected-venue functions
 skip it. Code that hardcoded the old addresses must be updated.
 
+- **`wait_for_swap` refuses split swaps** with an `InvalidInputError` that
+  points to `wait_for_split_swap`, using only the router's logs in order. It
+  refuses a receipt with more than one router `Swapped` event (a split, or
+  several swaps in one transaction), and one whose `FrontendFeeCharged`
+  follows its `Swapped`. That second case is a one-leg split with a fee; a
+  regular fee swap charges its fee first. Previously it reported the first
+  leg as the whole swap, and a one-leg fee split's gross amount as
+  `amount_out`. A one-leg split without a fee, or with one that rounds to
+  zero, still decodes as a regular swap.
+- **Router events decode strictly** in `wait_for_swap`, `wait_for_split_swap`
+  and `quote_split`. A router `Swapped` or `FrontendFeeCharged` log whose
+  topic count or data is not exactly the event's ABI encoding (for example a
+  trailing data word or an extra topic) raises a `ClientError`. `wait_for_swap`
+  used to decode a log with a trailing data word as if it were well formed,
+  and to skip one with an extra topic silently.
+
 ### Added
 
 - `BLOCKZEN` and `BLAZAR` venue constants in `common.pamms`, plus their `blockzen`
   and `blazar` entries in `PAMMS`. The router
   whitelisted both on 2026-12-15.
+- **Split (multi-leg) swaps.** `PropAmmRouter.swap_split(params, opts=None)`
+  sends `swapSplitV1`, or `swapSplitWithFeeV1` when
+  `SplitSwapOptions.frontend_fee` is set. The router plans the split on-chain
+  across the whole whitelist: up to `MAX_LEGS` propAMM legs plus one Uniswap V3
+  remainder leg. `SplitSwapOptions` has only `frontend_fee` and `gas_limit`
+  (no `venues`).
+- `wait_for_split_swap(tx_hash)` and `swap_split_and_wait(params, opts=None)`
+  return a `SplitSwapResult`. It holds every leg as a `SplitLeg`
+  (`venue`, `amount_in`, gross `amount_out`) in execution order, plus
+  `amount_in` (sum of the legs), `amount_out` (the legs' output minus the fee,
+  as emitted) and `fee` as a `FeeCharged`. For a fee split whose output token
+  takes a cut on transfer, the recipient receives less than `amount_out`.
+  It raises unless the router's events are one split: the legs must agree on
+  sender, tokens and recipient, and at most one `FrontendFeeCharged` may
+  follow them. It expects a transaction that executed exactly one split:
+  several router swaps by the same sender for the same pair and recipient in
+  one transaction cannot be separated and are reported as one.
+- `quote_split(token_in, token_out, amount_in, opts=None)` quotes a split by
+  simulating it with `eth_simulateV1`. It approves the router (ERC-20 input),
+  then swaps from `SplitQuoteOptions.account`, which defaults to the signer and
+  must hold `amount_in`. The simulation uses the same Titan state and block
+  overrides as `quote`, on top of the parent of the overrides' block. It
+  returns a `SplitQuote` (`amount_out`, `legs`, `gas_used`, `block_number`);
+  `amount_out` is the swap's return value.
+  - Reverts surface as the router's named `RevertError`. A failing or `false`
+    approval raises a `RevertError` naming the step.
+  - The result must be the requested trade: sender, tokens, recipient, total
+    input, and the simulated block's number and timestamp. A fee event must
+    carry exactly `floor(gross * bps / 10000)` of `token_out`, paid by the
+    account to the fee recipient, and is absent only when that rounds to zero.
+    The return value must equal the legs' output (minus the fee for an
+    `ETH_SENTINEL` output), or be at most that for an ERC-20 output with a
+    fee. Any mismatch, including router events that are not one split,
+    raises a `ClientError`.
+  - An RPC without `eth_simulateV1` raises a `ClientError` that says so.
+- `ContractClient.simulate(calls, *, sender, ...)`, which runs one
+  `eth_simulateV1` block and returns a `SimulatedBlock` (its `number`,
+  `timestamp` and a `SimulatedCall` per call). It raises a `ClientError` when
+  the node reports a block number or timestamp other than the overridden one.
+- `is_split_available()` and `max_split_venues()` views.
+- `gas_limit_for_split(opts=None)`, plus `swapSplitV1` (7,400,000) and
+  `swapSplitWithFeeV1` (7,500,000) in `GAS_LIMIT_BY_FUNCTION`. They cover
+  USDC↔WETH splits up to about $1M against the 14-venue whitelist; larger
+  orders need an explicit `gas_limit`, and a split above EIP-7825's
+  16,777,216-gas transaction cap cannot execute.
 
 ## [1.12.1] - 2026-12-02
 

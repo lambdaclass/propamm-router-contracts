@@ -74,7 +74,9 @@ const router = new PropAmmRouter(client, "0x..."); // pass an explicit proxy; om
 const amountIn = parseUnits("100", 6); // 100 USDC
 const { amountOut, venue } = await router.quote(USDC, WETH, amountIn);
 
-await router.approve(USDC, amountIn); // ERC-20 input requires router allowance
+// ERC-20 input requires router allowance; wait for it before swapping
+const approval = await client.waitForTransaction(await router.approve(USDC, amountIn));
+if (approval.status !== "success") throw new Error("approval reverted");
 
 const hash = await router.swap({
   tokenIn: USDC,

@@ -123,6 +123,115 @@ class FrontendFee:
 - `recipient` — receives the fee in `token_out`; must be a valid, non-zero
   address.
 
+## SplitSwapOptions
+
+Per-swap options for [`swap_split`](/python/router/swap#split-swaps) and
+`swap_split_and_wait`.
+
+```python
+@dataclass
+class SplitSwapOptions:
+    frontend_fee: FrontendFee | None = None
+    gas_limit: int | None = None
+```
+
+- `frontend_fee` — skim a [frontend fee](#frontendfee) from the output; routes
+  the call through `swapSplitWithFeeV1`. Validated before sending.
+- `gas_limit` — explicit transaction gas limit, in gas units. Overrides the
+  hardcoded split default (see [swap](/python/router/swap#gas-limits)).
+
+There is no `venues` field: a split always plans over the whole whitelist.
+
+## SplitLeg
+
+One executed leg of a split swap, from its router `Swapped` event.
+
+```python
+@dataclass
+class SplitLeg:
+    venue: str
+    amount_in: int
+    amount_out: int
+```
+
+- `venue` — the propAMM that filled the leg, or the Uniswap fallback router
+  for the remainder leg.
+- `amount_in` — input routed through this leg.
+- `amount_out` — this leg's output, **gross** of any frontend fee.
+
+## SplitSwapResult
+
+Decoded outcome of a mined split swap, from
+[`wait_for_split_swap`](/python/router/wait_for_swap#wait-for-split-swap) or
+`swap_split_and_wait`.
+
+```python
+@dataclass
+class SplitSwapResult:
+    hash: str
+    receipt: Any
+    amount_in: int
+    amount_out: int
+    legs: list[SplitLeg]
+    recipient: str
+    fee: FeeCharged | None = None
+```
+
+- `hash` / `receipt` — the transaction hash and its receipt.
+- `amount_in` — sum of the legs' inputs.
+- `amount_out` — the legs' gross output minus `fee.amount`, as emitted: what
+  the recipient receives, except for a fee split whose output token takes a cut
+  on transfer (the router measures the smaller delivered amount but does not
+  emit it).
+- `legs` — every executed [`SplitLeg`](#splitleg), in execution order; the
+  Uniswap remainder, if any, is last.
+- `recipient` — who received `token_out` (the same on every leg).
+- `fee` — a [`FeeCharged`](#feecharged), present when the swap charged a
+  frontend fee.
+
+## SplitQuoteOptions
+
+Per-call options for [`quote_split`](/python/router/quote#quote-split).
+
+```python
+@dataclass
+class SplitQuoteOptions:
+    overrides: ... = <attached source>
+    bebop_default: bool = True
+    account: str | None = None
+    frontend_fee: FrontendFee | None = None
+```
+
+- `overrides` / `bebop_default` — same as [`QuoteOptions`](#quoteoptions).
+- `account` — the address the swap is simulated from. It must hold
+  `amount_in` of `token_in`. Defaults to the client's signer; a read-only
+  client must set it.
+- `frontend_fee` — simulate `swapSplitWithFeeV1` with this fee, so
+  `amount_out` is net of it.
+
+## SplitQuote
+
+Result of [`quote_split`](/python/router/quote#quote-split).
+
+```python
+@dataclass
+class SplitQuote:
+    amount_out: int
+    legs: list[SplitLeg]
+    gas_used: int
+    block_number: int | None = None
+```
+
+- `amount_out` — the simulated swap's return value: what the recipient would
+  receive, net of the fee when one is set. It equals the legs' output minus
+  the fee, except for an ERC-20 output with a fee, where it is the recipient's
+  measured balance change (at most that).
+- `legs` — the [`SplitLeg`](#splitleg)s the simulation executed, in order. The
+  executed swap re-plans, so its legs can differ.
+- `gas_used` — gas used by the simulated swap call.
+- `block_number` — the simulated block's number as the node reported it, when
+  overrides set one.
+
 ## QuoteOptions
 
 Per-call options accepted by [`quote`](/python/router/quote).

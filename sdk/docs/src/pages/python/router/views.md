@@ -95,6 +95,40 @@ venues = await router.get_whitelisted_venues()
 async def paused(self) -> bool
 ```
 
-Whether swaps are paused. Quote functions remain callable while paused.
+Whether swaps are paused. Quote functions remain callable while paused, except
+[`quote_split`](/python/router/quote#quote-split): it simulates the
+`whenNotPaused` split entrypoint, so it raises `RevertError` `EnforcedPause()`
+while the router is paused.
 
 **Returns** `bool`
+
+## is_split_available
+
+```python
+async def is_split_available(self) -> bool
+```
+
+Whether the whitelist fits [split swaps](/python/router/swap#split-swaps). It
+only compares the whitelist size with `max_split_venues`: `False` once the
+whitelist exceeds it, at which point `swapSplitV1` / `swapSplitWithFeeV1`
+revert `TooManyVenues` (every other entrypoint is unaffected). It does not
+check `paused`: while the router is paused, both split entrypoints revert
+`EnforcedPause()` regardless.
+
+```python
+if await router.is_split_available():
+    tx_hash = await router.swap_split(params)
+```
+
+**Returns** `bool`
+
+## max_split_venues
+
+```python
+async def max_split_venues(self) -> int
+```
+
+The largest whitelist a split swap will plan over (20 by default; settable by
+governance).
+
+**Returns** `int`

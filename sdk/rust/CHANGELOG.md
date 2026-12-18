@@ -19,11 +19,56 @@ The router no longer accepts either previous address: `swapViaVenueV1` and
 `quoteVenueV1` revert `UnknownVenue` on it, and the selected-venue functions
 skip it. Code that hardcoded the old addresses must be updated.
 
+- `wait_for_swap` now rejects split swaps, pointing to `wait_for_split_swap`,
+  instead of reporting the first leg as the whole swap: it fails with
+  `Error::InvalidInput` when the receipt carries more than one router
+  `Swapped` event, or a router `FrontendFeeCharged` event after the `Swapped`
+  one (regular fee swaps charge first, splits last). The check reads only the
+  receipt's logs, so it holds however the split was reached. A one-leg split
+  without a fee still decodes, correctly, as a regular swap. It also fails on
+  a receipt with more than one router `FrontendFeeCharged` event, or on a
+  router event whose topics or data do not match the event's shape.
+
 ### Added
 
 - `BLOCKZEN` and `BLAZAR` venue constants in `common::pamms`, plus their `blockzen`
   and `blazar` entries in `PAMMS` (whose length goes from 12 to 14). The router
   whitelisted both on 2026-12-15.
+- **Split swaps.** `PropAmmRouter::swap_split` / `swap_split_with` /
+  `swap_split_and_wait` / `swap_split_and_wait_with` send `swapSplitV1` (or
+  `swapSplitWithFeeV1` when `SplitSwapOptions::frontend_fee` is set), which
+  plans the split on-chain over the whole whitelist: up to `MAX_LEGS` (5)
+  propAMM legs plus one coalesced Uniswap V3 leg for the remainder.
+  `wait_for_split_swap` decodes every router `Swapped` event into
+  `SplitSwapResult::legs` (gross per-leg amounts, execution order) and reports
+  `amount_out` as the legs' sum minus the frontend fee, as emitted (a fee
+  split whose output token takes a cut on transfer delivers less). It fails
+  when a fee is charged before a `Swapped` event, more than once, or when the
+  legs disagree on sender, tokens or recipient.
+- `PropAmmRouter::quote_split` / `quote_split_with`, which simulate a split
+  swap with `eth_simulateV1` under the same state and block overrides `quote`
+  uses and return `SplitQuote` (the swap's return value as `amount_out`, legs,
+  `gas_used`, the simulated `block_number`). With overrides the simulation
+  builds on the parent of the snapshot's block, otherwise on `latest`. The
+  simulated account must hold `amount_in` of `token_in`; RPCs without
+  `eth_simulateV1` fail with a specific error. The quote fails unless every
+  simulated call succeeded (a failed or `false` approval names its step) and
+  the simulation is the requested trade: legs from and to the account, the
+  requested tokens, legs summing to `amount_in`; a fee event exactly when a
+  fee was requested and does not floor to zero, to its recipient, in
+  `token_out`, paid by the account, for `floor(sum of leg outputs × bps /
+  10,000)`; a return value equal to the legs' net output (only bounded by it
+  for a fee split into an ERC-20, which returns the measured delta); and,
+  with overrides, the snapshot's block number and timestamp. While the
+  router is paused it fails with `EnforcedPause()`.
+- `is_split_available()` and `max_split_venues()` views.
+- `swapSplitV1: 7,400,000` and `swapSplitWithFeeV1: 7,500,000` default gas
+  limits. They cover USDC↔WETH splits up to about $1M over the 14-venue
+  whitelist; larger orders need an explicit `gas_limit`, and EIP-7825 caps a
+  transaction at 16,777,216 gas.
+- Types `SplitSwapOptions`, `SplitSwapResult`, `SplitLeg`, `SplitQuote` and
+  `SplitQuoteOptions` in `propamm::router`.
+- `examples/quote_split.rs`.
 
 ## [1.12.1] - 2026-12-02
 

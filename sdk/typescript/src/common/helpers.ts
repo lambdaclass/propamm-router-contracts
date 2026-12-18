@@ -5,7 +5,7 @@
 //   formatUnits(1000000n, 6) -> "1"
 export { formatEther, formatUnits, parseEther, parseUnits } from "viem";
 
-const BPS_DENOMINATOR = 10_000n;
+export const BPS_DENOMINATOR = 10_000n;
 
 /**
  * Shave `bps` basis points off `amount` — e.g. derive `amountOutMin` from a

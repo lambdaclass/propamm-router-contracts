@@ -95,6 +95,34 @@ const venues = await router.getWhitelistedVenues();
 paused(): Promise<boolean>
 ```
 
-Whether swaps are paused. Quote functions remain callable while paused.
+Whether swaps are paused. Quote functions remain callable while paused, but
+[`quoteSplit`](/typescript/router/quote#quotesplit) simulates a
+`whenNotPaused` entrypoint, so it reverts `EnforcedPause()` while paused.
 
 **Returns** `boolean`
+
+## isSplitAvailable
+
+```ts
+isSplitAvailable(): Promise<boolean>
+```
+
+Whether the whitelist is small enough for
+[split swaps](/typescript/router/swap#split-swaps): it only compares the
+whitelist size with `maxSplitVenues()`. Once the whitelist has grown past it,
+`swapSplit` reverts `TooManyVenues`; every other entrypoint is unaffected.
+It does not check [`paused()`](#paused): while the router is paused both split
+entrypoints revert `EnforcedPause()` regardless.
+
+**Returns** `boolean`
+
+## maxSplitVenues
+
+```ts
+maxSplitVenues(): Promise<bigint>
+```
+
+The largest whitelist a split swap will plan over (20 by default, set by the
+router's admin).
+
+**Returns** `bigint`

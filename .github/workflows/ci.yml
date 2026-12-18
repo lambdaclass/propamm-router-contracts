@@ -164,6 +164,9 @@ jobs:
       - name: Typecheck, lint and check formatting
         run: pnpm check
 
+      - name: Test
+        run: pnpm test
+
   sdk-rust:
     name: SDK Rust (build / clippy / format)
     runs-on: ubuntu-latest

@@ -7,15 +7,22 @@
 //! Calls go through rex's `call_with_overrides`, which flattens revert data
 //! into its error string — [`parse_call_error`] recovers the payload from the
 //! `" (data: 0x…)"` suffix so reverts still decode into named contract errors.
+//!
+//! Multi-call simulations go out as raw `eth_simulateV1` requests, with the
+//! override sets serialized exactly as `call_with_overrides` does.
 
 use std::{str::FromStr, sync::Arc};
 
 use ethrex_common::{Address, H256, U256, types::TxType};
 use ethrex_l2_rpc::signer::{LocalSigner, Signer};
 use ethrex_l2_sdk::{build_generic_tx, send_generic_transaction};
+use ethrex_rpc::clients::eth::errors::RpcRequestError;
+use ethrex_rpc::types::receipt::RpcLogInfo;
+use ethrex_rpc::utils::{RpcRequest, RpcResponse};
 use ethrex_rpc::{EthClient, clients::EthClientError, clients::Overrides};
 use rex_sdk::client::eth::call_with_overrides;
 use secp256k1::SecretKey;
+use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::router::abi;
@@ -53,6 +60,14 @@ pub struct CallOverrides {
 /// the Uniswap fallback runs), plus the fee skim, scaled for 63/64 gas
 /// forwarding. Metric dominates (~1.1M gas per quote, ~1.3M per swap). Every
 /// venue added to the whitelist adds its quote cost to the all-venue tiers.
+///
+/// The split entries cannot be bounded that way: split planning gas grows with
+/// the order size and the whitelist, so no fixed limit covers every order.
+/// They are the most gas a split needed in repeated USDC↔WETH runs against the
+/// live 14-venue whitelist with Titan's pAMM state (~6.3M, a $1M order),
+/// scaled for 63/64 forwarding, plus 15% headroom. Larger orders need more
+/// ($2.5M took 7.7M–23.2M, median 10.4M), and EIP-7825 caps a transaction at
+/// 16,777,216 gas, so a split above that cannot execute at all.
 fn gas_limit_for(signature: &str) -> Option<u64> {
     Some(match signature {
         abi::SWAP => 4_500_000,
@@ -61,8 +76,70 @@ fn gas_limit_for(signature: &str) -> Option<u64> {
         abi::SWAP_VIA_SELECTED_VENUES_WITH_FEE => 4_700_000,
         abi::SWAP_VIA_VENUE => 2_100_000,
         abi::SWAP_VIA_VENUE_WITH_FEE => 2_200_000,
+        abi::SWAP_SPLIT => 7_400_000,
+        abi::SWAP_SPLIT_WITH_FEE => 7_500_000,
         _ => return None,
     })
+}
+
+/// The gas limit [`ContractClient::send`] attaches: an explicit limit wins,
+/// else the per-function default ([`gas_limit_for`]), else `None` (the node
+/// estimates).
+pub(crate) fn resolve_gas_limit(signature: &str, explicit: Option<u64>) -> Option<u64> {
+    explicit.or_else(|| gas_limit_for(signature))
+}
+
+/// One call of a simulated block (`eth_simulateV1`).
+#[derive(Debug, Clone)]
+pub(crate) struct SimulatedCall {
+    pub from: Address,
+    pub to: Address,
+    pub data: Vec<u8>,
+    /// Attached ETH; omitted from the request when `None`.
+    pub value: Option<U256>,
+}
+
+/// Outcome of a one-block simulation.
+#[derive(Debug)]
+pub(crate) struct SimulatedBlock {
+    /// The simulated block's number, when the node reports one.
+    pub number: Option<u64>,
+    /// The simulated block's timestamp, when the node reports one.
+    pub timestamp: Option<u64>,
+    /// One result per call, in order.
+    pub calls: Vec<SimulatedCallResult>,
+}
+
+/// Outcome of one simulated call.
+#[derive(Debug)]
+pub(crate) struct SimulatedCallResult {
+    pub success: bool,
+    pub return_data: Vec<u8>,
+    pub gas_used: u64,
+    /// Logs emitted by the call; empty for failed calls.
+    pub logs: Vec<RpcLogInfo>,
+    /// The node's `error` object of a failed call: message and revert payload.
+    pub error: Option<(String, Option<Vec<u8>>)>,
+}
+
+impl SimulatedCallResult {
+    /// A failed call's message and revert payload. Nodes put the payload in
+    /// `error.data` and may leave `returnData` empty, so prefer the former.
+    pub fn failure(&self) -> (String, Option<Vec<u8>>) {
+        let (message, data) = match &self.error {
+            Some((message, data)) => (message.clone(), data.clone()),
+            None => ("execution failed".to_string(), None),
+        };
+        let data =
+            data.or_else(|| (!self.return_data.is_empty()).then(|| self.return_data.clone()));
+        (message, data)
+    }
+
+    /// A failed call as [`Error::Revert`].
+    pub fn revert_error(&self) -> Error {
+        let (message, data) = self.failure();
+        Error::Revert { message, data }
+    }
 }
 
 /// JSON-RPC contract client. Construct read-only with [`ContractClient::connect`]
@@ -169,7 +246,7 @@ impl ContractClient {
         let overrides = Overrides {
             from: Some(signer.address()),
             value,
-            gas_limit: gas_limit.or_else(|| gas_limit_for(signature)),
+            gas_limit: resolve_gas_limit(signature, gas_limit),
             ..Default::default()
         };
         let tx = build_generic_tx(
@@ -191,6 +268,179 @@ impl ContractClient {
                 .await?;
         Ok(receipt)
     }
+
+    /// Simulate `calls` in order, as one block on top of `base_block`
+    /// (`latest` when `None`), via `eth_simulateV1` with `validation: false`
+    /// (no nonce, fee, or gas price checks). Returns one result per call.
+    pub(crate) async fn simulate(
+        &self,
+        calls: &[SimulatedCall],
+        overrides: &CallOverrides,
+        base_block: Option<u64>,
+    ) -> Result<SimulatedBlock> {
+        let response = self
+            .client
+            .send_request(simulate_request(calls, overrides, base_block))
+            .await?;
+        parse_simulate_response(response, calls.len())
+    }
+}
+
+const SIMULATE_METHOD: &str = "eth_simulateV1";
+/// JSON-RPC "method not found".
+const METHOD_NOT_FOUND: i32 = -32601;
+
+/// Build the `eth_simulateV1` request: one block holding `calls` on top of
+/// `base_block` (`latest` when `None`), with the override sets attached only
+/// when non-empty (as `call_with_overrides` does).
+fn simulate_request(
+    calls: &[SimulatedCall],
+    overrides: &CallOverrides,
+    base_block: Option<u64>,
+) -> RpcRequest {
+    let calls: Vec<Value> = calls
+        .iter()
+        .map(|call| {
+            let mut entry = json!({
+                "from": format!("{:#x}", call.from),
+                "to": format!("{:#x}", call.to),
+                "data": format!("0x{}", hex::encode(&call.data)),
+            });
+            if let Some(value) = call.value {
+                entry["value"] = json!(format!("{value:#x}"));
+            }
+            entry
+        })
+        .collect();
+
+    let mut block = json!({ "calls": calls });
+    if let Some(state) = overrides.state.as_ref().filter(|s| !s.is_empty()) {
+        block["stateOverrides"] = state.to_rpc_value();
+    }
+    if let Some(block_overrides) = overrides.block.as_ref().filter(|b| !b.is_empty()) {
+        block["blockOverrides"] = block_overrides.to_rpc_value();
+    }
+    let payload = json!({ "blockStateCalls": [block], "validation": false });
+    let base_block = match base_block {
+        Some(number) => json!(format!("{number:#x}")),
+        None => json!("latest"),
+    };
+    RpcRequest::new(SIMULATE_METHOD, Some(vec![payload, base_block]))
+}
+
+/// Decode an `eth_simulateV1` response for a one-block request of
+/// `expected_calls` calls. Every field the SDK reads is required: a malformed
+/// result fails instead of defaulting.
+fn parse_simulate_response(response: RpcResponse, expected_calls: usize) -> Result<SimulatedBlock> {
+    let result = match response {
+        RpcResponse::Success(success) => success.result,
+        RpcResponse::Error(failure) if failure.error.code == METHOD_NOT_FOUND => {
+            return Err(Error::Client(EthClientError::Custom(format!(
+                "this RPC does not support {SIMULATE_METHOD}, which quote_split needs (node said: {})",
+                failure.error.message
+            ))));
+        }
+        RpcResponse::Error(failure) => {
+            return Err(Error::Client(
+                RpcRequestError::RPCError {
+                    method: SIMULATE_METHOD.to_string(),
+                    message: failure.error.message,
+                    data: failure.error.data,
+                }
+                .into(),
+            ));
+        }
+    };
+
+    let malformed = |what: &str| Error::Abi(format!("{SIMULATE_METHOD} returned {what}"));
+    let blocks = result
+        .as_array()
+        .ok_or_else(|| malformed("a non-array result"))?;
+    let [block] = blocks.as_slice() else {
+        return Err(malformed(&format!("{} blocks, expected 1", blocks.len())));
+    };
+    let quantity = |field: &str| -> Result<Option<u64>> {
+        match block.get(field).filter(|value| !value.is_null()) {
+            Some(value) => value
+                .as_str()
+                .and_then(|text| text.strip_prefix("0x"))
+                .and_then(|text| u64::from_str_radix(text, 16).ok())
+                .map(Some)
+                .ok_or_else(|| malformed(&format!("an invalid block {field} {value}"))),
+            None => Ok(None),
+        }
+    };
+    let number = quantity("number")?;
+    let timestamp = quantity("timestamp")?;
+    let calls = block["calls"]
+        .as_array()
+        .ok_or_else(|| malformed("a block without calls"))?;
+    if calls.len() != expected_calls {
+        return Err(malformed(&format!(
+            "{} call results, expected {expected_calls}",
+            calls.len()
+        )));
+    }
+    Ok(SimulatedBlock {
+        number,
+        timestamp,
+        calls: calls
+            .iter()
+            .map(parse_simulated_call)
+            .collect::<Result<_>>()?,
+    })
+}
+
+fn parse_simulated_call(call: &Value) -> Result<SimulatedCallResult> {
+    let malformed = |what: &str| Error::Abi(format!("{SIMULATE_METHOD} call result: {what}"));
+    let hex_field = |key: &str| -> Result<&str> {
+        call[key]
+            .as_str()
+            .and_then(|text| text.strip_prefix("0x"))
+            .ok_or_else(|| malformed(&format!("missing or non-hex `{key}`")))
+    };
+    let quantity = |key: &str| -> Result<u64> {
+        u64::from_str_radix(hex_field(key)?, 16)
+            .map_err(|e| malformed(&format!("invalid `{key}`: {e}")))
+    };
+    let bytes = |text: &str, key: &str| -> Result<Vec<u8>> {
+        hex::decode(text).map_err(|e| malformed(&format!("invalid `{key}`: {e}")))
+    };
+
+    let success = match quantity("status")? {
+        1 => true,
+        0 => false,
+        other => return Err(malformed(&format!("unknown status {other}"))),
+    };
+    let return_data = bytes(hex_field("returnData")?, "returnData")?;
+    let gas_used = quantity("gasUsed")?;
+
+    let logs = if success {
+        serde_json::from_value(call["logs"].clone())
+            .map_err(|e| malformed(&format!("invalid `logs`: {e}")))?
+    } else {
+        Vec::new()
+    };
+
+    let error = match call.get("error").filter(|e| !e.is_null()) {
+        Some(error) => {
+            let message = error["message"].as_str().unwrap_or("execution failed");
+            let data = match error.get("data").and_then(Value::as_str) {
+                Some(text) => Some(bytes(text.trim_start_matches("0x"), "error.data")?),
+                None => None,
+            };
+            Some((message.to_string(), data))
+        }
+        None => None,
+    };
+
+    Ok(SimulatedCallResult {
+        success,
+        return_data,
+        gas_used,
+        logs,
+        error,
+    })
 }
 
 /// Re-shape `call_with_overrides` errors. rex reports `eth_call` RPC errors as
@@ -219,5 +469,24 @@ fn parse_call_error(error: EthClientError) -> Error {
     Error::Revert {
         message: rest.to_string(),
         data: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_swaps_get_their_own_gas_limits_and_an_explicit_limit_wins() {
+        assert_eq!(resolve_gas_limit(abi::SWAP_SPLIT, None), Some(7_400_000));
+        assert_eq!(
+            resolve_gas_limit(abi::SWAP_SPLIT_WITH_FEE, None),
+            Some(7_500_000)
+        );
+        assert_eq!(
+            resolve_gas_limit(abi::SWAP_SPLIT, Some(1_234_567)),
+            Some(1_234_567)
+        );
+        assert_eq!(resolve_gas_limit(abi::ERC20_APPROVE, None), None);
     }
 }
